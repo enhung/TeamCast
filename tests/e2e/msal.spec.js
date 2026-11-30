@@ -27,6 +27,29 @@ test('MSAL loads from the default pinned CDN and creates a PCA', async ({ page }
   expect(result.scopes).toContain('User.Read');
 });
 
+test('M365 boot reaches the sign-in screen with the default MSAL loader', async ({ page }) => {
+  test.setTimeout(60_000);
+  await page.route('**/config.js', (route) =>
+    route.fulfill({
+      contentType: 'application/javascript',
+      body: `window.TEAMCAST_CONFIG = {
+        mode: 'm365',
+        tenantId: 'common',
+        clientId: '11111111-1111-1111-1111-111111111111',
+        siteId: 'contoso.sharepoint.com,site,web',
+        listName: 'TeamCast',
+        managers: []
+      };`,
+    }),
+  );
+
+  await page.goto('/');
+  await expect(page.locator('#signin')).toBeVisible({ timeout: 30_000 });
+  await expect(page.locator('#signin-error')).toBeHidden();
+  await expect(page.locator('#loading')).toBeHidden();
+  await expect(page.locator('#main')).toBeHidden();
+});
+
 test('MSAL falls back to the UMD global when given the UMD URL', async ({ page }) => {
   test.setTimeout(60_000);
   await page.goto('/');
