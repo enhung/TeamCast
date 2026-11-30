@@ -115,7 +115,10 @@ export function parsePreset(preset) {
   holidays.sort((a, b) => (a.date < b.date ? -1 : 1));
   return {
     source: preset.source ?? '',
+    sourceUrl: preset.sourceUrl ?? '',
+    sources: Array.isArray(preset.sources) ? preset.sources : [],
     updated: preset.updated ?? '',
+    verified: preset.verified === true,
     note: preset.note ?? '',
     holidays,
   };

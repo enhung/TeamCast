@@ -155,9 +155,21 @@ export function openHoliday(ctx) {
   if (!years.length) {
     yearSelect.replaceChildren(option('', '—'));
   }
-  source.textContent = preset
-    ? `${t('holiday.source', { source: preset.source || 'data/holidays-tw-2026-2027.json' })}${preset.updated ? ` · ${preset.updated}` : ''}`
-    : '';
+  source.replaceChildren();
+  if (preset) {
+    const link = el('a', '', t('holiday.source', { source: preset.source || 'data/holidays-tw-2026-2027.json' }));
+    if (preset.sourceUrl) {
+      link.href = preset.sourceUrl;
+      link.target = '_blank';
+      link.rel = 'noopener';
+    }
+    source.append(link);
+    if (preset.verified && preset.updated) {
+      source.append(document.createTextNode(` · ${t('holiday.verified', { date: preset.updated })}`));
+    } else if (preset.updated) {
+      source.append(document.createTextNode(` · ${preset.updated}`));
+    }
+  }
 
   document.getElementById('holiday-set').onclick = async () => {
     if (!dateInput.value) return;

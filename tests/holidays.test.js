@@ -118,9 +118,11 @@ test('removeTeamHoliday removes only N entries for the team', () => {
   assert.ok(result.entries.some((e) => e.code === 'O'));
 });
 
-test('preset file ships 2026–2027 weekdays only', () => {
+test('preset file ships verified 2026–2027 weekdays only', () => {
   assert.ok(preset.holidays.length > 0);
   assert.match(preset.source, /人事行政總處/);
+  assert.equal(preset.verified, true);
+  assert.ok(preset.sources.length >= 2);
   assert.ok(preset.holidays.every((h) => /^\d{4}-\d{2}-\d{2}$/.test(h.date)));
   const years = new Set(preset.holidays.map((h) => h.date.slice(0, 4)));
   assert.deepEqual([...years].sort(), ['2026', '2027']);
@@ -130,6 +132,55 @@ test('preset file ships 2026–2027 weekdays only', () => {
     assert.ok(holiday.name.length > 0);
   }
   assert.ok(preset.holidays.some((h) => h.date === '2027-01-01'));
+});
+
+test('preset matches the official 2026 and 2027 calendars', () => {
+  const dates2026 = presetDatesInRange(preset, { year: '2026' }).map((h) => h.date);
+  assert.deepEqual(dates2026, [
+    '2026-01-01',
+    '2026-02-16',
+    '2026-02-17',
+    '2026-02-18',
+    '2026-02-19',
+    '2026-02-20',
+    '2026-02-27',
+    '2026-04-03',
+    '2026-04-06',
+    '2026-05-01',
+    '2026-06-19',
+    '2026-09-25',
+    '2026-09-28',
+    '2026-10-09',
+    '2026-10-26',
+    '2026-12-25',
+  ]);
+
+  const dates2027 = presetDatesInRange(preset, { year: '2027' }).map((h) => h.date);
+  assert.deepEqual(dates2027, [
+    '2027-01-01',
+    '2027-02-04',
+    '2027-02-05',
+    '2027-02-08',
+    '2027-02-09',
+    '2027-02-10',
+    '2027-03-01',
+    '2027-04-05',
+    '2027-04-06',
+    '2027-04-30',
+    '2027-06-09',
+    '2027-09-15',
+    '2027-09-28',
+    '2027-10-11',
+    '2027-10-25',
+    '2027-12-24',
+    '2027-12-31',
+  ]);
+
+  const names = indexPresetNames(preset);
+  assert.equal(names.get('2027-02-04'), '小年夜（農曆除夕前一日）');
+  assert.equal(names.get('2027-02-10'), '春節補假（初二逢週日）');
+  assert.equal(names.get('2027-04-06'), '兒童節補假');
+  assert.equal(names.get('2027-12-31'), '開國紀念日補假');
 });
 
 test('preset filtering by year and range', () => {

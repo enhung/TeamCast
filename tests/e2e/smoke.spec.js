@@ -157,6 +157,28 @@ test('language toggle switches to English and back', async ({ page }) => {
   await expect(page.locator('#btn-print')).toHaveText('列印');
 });
 
+test('applying the 2027 preset sets the adjusted holidays to N', async ({ page }) => {
+  await openDemo(page);
+  await page.locator('#role-switch button[data-role="manager"]').click();
+  await page.locator('#week-count').selectOption('8');
+  await page.waitForTimeout(300);
+
+  await page.locator('#btn-holidays').click();
+  await page.locator('#holiday-year').selectOption('2027');
+  await page.locator('#holiday-scope').uncheck();
+  await page.locator('#holiday-apply-preset').click();
+  await expect(page.locator('.toast').last()).toContainText('已套用 17 天');
+
+  for (let i = 0; i < 6; i += 1) {
+    if (await page.locator('.cell[data-date="2027-02-10"]').count()) break;
+    await page.locator('#btn-next').click();
+    await page.waitForTimeout(250);
+  }
+
+  await expect(page.locator('.cell[data-date="2027-02-04"].code-N')).toHaveCount(6);
+  await expect(page.locator('.cell[data-date="2027-02-10"].code-N')).toHaveCount(6);
+});
+
 test('print stylesheet hides the toolbar and keeps the grid', async ({ page }) => {
   await openDemo(page);
   await page.emulateMedia({ media: 'print' });
