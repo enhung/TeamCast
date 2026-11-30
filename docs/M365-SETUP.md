@@ -195,7 +195,7 @@ membership to the team.
 | Grid empty, no error | `siteId` points to a different site than the list; check `Title` values are `upn|date`. |
 | Sign-in popup blocked in Teams/Loop | The app detects iframes and uses redirect login. If it still fails, open the page in a browser tab. |
 | `429 Too Many Requests` | TeamCast retries with `Retry-After`. Index `Date`/`MemberUPN`, and avoid many members bulk-filling at once. |
-| `MSAL.js 載入失敗` | The CDN is blocked or the CSP forbids it. TeamCast loads the pinned UMD build as a classic script with a fixed SRI hash and **aborts on integrity failure** (no unhashed fallback). Point `msalUmdUrl` / `msalUmdSri` at an internal mirror if needed. |
+| `MSAL.js 載入失敗` | The CDN is blocked or the CSP forbids it. TeamCast loads the pinned UMD build as a classic script with a fixed SRI hash and **aborts on integrity failure** (no unhashed fallback). A custom `msalUmdUrl` / legacy `msalCdnUrl` **requires** a well-formed `msalUmdSri` (`sha384-<64 base64 chars>`) or startup fails before any request. |
 | Chinese garbled in Excel | Use the in-app **匯出 CSV** (UTF-8 BOM); don't re-save as ANSI. |
 
 ---

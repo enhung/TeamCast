@@ -3,9 +3,14 @@ import assert from 'node:assert/strict';
 
 import {
   AuthError,
+  DEFAULT_MSAL_UMD,
+  DEFAULT_MSAL_UMD_SRI,
+  MSAL_VERSION,
   createMsalAuth,
   isEmbedded,
   resolveMsalConstructor,
+  resolveMsalSource,
+  validateSri,
 } from '../src/adapters/auth-msal.js';
 
 class FakePca {
@@ -66,6 +71,62 @@ test('resolveMsalConstructor accepts ESM, default and UMD global shapes', () => 
   assert.equal(resolveMsalConstructor({ msal: { PublicClientApplication: FakePca } }), FakePca);
   assert.equal(resolveMsalConstructor({}, null, undefined), null);
   assert.equal(resolveMsalConstructor({ PublicClientApplication: 'nope' }), null);
+});
+
+test('validateSri only accepts sha384 plus 64 base64 characters', () => {
+  assert.equal(validateSri(DEFAULT_MSAL_UMD_SRI), true);
+  assert.match(DEFAULT_MSAL_UMD_SRI, /^sha384-[A-Za-z0-9+/]{64}$/);
+  assert.equal(validateSri(`sha384-${'A'.repeat(63)}`), false);
+  assert.equal(validateSri(`sha384-${'A'.repeat(65)}`), false);
+  assert.equal(validateSri(`sha256-${'A'.repeat(64)}`), false);
+  assert.equal(validateSri(`sha384-${'A'.repeat(64)}=`), false);
+  assert.equal(validateSri('sha384-short'), false);
+  assert.equal(validateSri(undefined), false);
+});
+
+test('resolveMsalSource uses the pinned UMD build and SRI by default', () => {
+  assert.deepEqual(resolveMsalSource({}), {
+    url: DEFAULT_MSAL_UMD,
+    integrity: DEFAULT_MSAL_UMD_SRI,
+  });
+  assert.equal(resolveMsalSource({}).url.includes(MSAL_VERSION), true);
+});
+
+test('resolveMsalSource rejects custom mirrors without a valid SRI', () => {
+  const custom = 'https://mirror.example.com/msal-browser.min.js';
+  for (const config of [
+    { msalUmdUrl: custom },
+    { msalUmdUrl: custom, msalUmdSri: 'sha384-short' },
+    { msalUmdUrl: custom, msalUmdSri: `sha256-${'A'.repeat(64)}` },
+    { msalCdnUrl: custom },
+    { msalCdnUrl: custom, msalUmdSri: `sha384-${'A'.repeat(63)}` },
+    { msalUmdSri: 'not-a-hash' },
+    { msalUmdUrl: 'not a url', msalUmdSri: DEFAULT_MSAL_UMD_SRI },
+  ]) {
+    assert.throws(() => resolveMsalSource(config), AuthError);
+  }
+});
+
+test('resolveMsalSource accepts a custom mirror with a valid SRI', () => {
+  const custom = 'https://mirror.example.com/msal-browser.min.js';
+  assert.deepEqual(resolveMsalSource({ msalUmdUrl: custom, msalUmdSri: DEFAULT_MSAL_UMD_SRI }), {
+    url: custom,
+    integrity: DEFAULT_MSAL_UMD_SRI,
+  });
+});
+
+test('createMsalAuth refuses a custom mirror before loading anything', async () => {
+  const custom = 'https://mirror.example.com/msal-browser.min.js';
+  for (const extra of [
+    { msalUmdUrl: custom },
+    { msalUmdUrl: custom, msalUmdSri: 'sha384-short' },
+    { msalCdnUrl: custom },
+  ]) {
+    await assert.rejects(
+      () => createMsalAuth({ ...config, ...extra }),
+      (error) => error instanceof AuthError && /SRI|msalUmdSri/.test(error.message),
+    );
+  }
 });
 
 test('createMsalAuth builds a PCA from an ESM module export', async () => {

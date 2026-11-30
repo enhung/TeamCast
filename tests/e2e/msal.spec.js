@@ -79,15 +79,18 @@ test('M365 boot reaches the sign-in screen with the default MSAL loader', async 
   await expect(page.locator('#main')).toBeHidden();
 });
 
-test('MSAL falls back to the UMD global when given the UMD URL', async ({ page }) => {
+test('accepts an explicit UMD URL only with a valid SRI', async ({ page }) => {
   test.setTimeout(60_000);
   await page.goto('/');
 
   const result = await page.evaluate(async (cfg) => {
-    const { createMsalAuth, DEFAULT_MSAL_UMD } = await import('/src/adapters/auth-msal.js');
+    const { createMsalAuth, DEFAULT_MSAL_UMD, DEFAULT_MSAL_UMD_SRI } = await import(
+      '/src/adapters/auth-msal.js'
+    );
     const auth = await createMsalAuth({
       ...cfg,
-      msalCdnUrl: DEFAULT_MSAL_UMD,
+      msalUmdUrl: DEFAULT_MSAL_UMD,
+      msalUmdSri: DEFAULT_MSAL_UMD_SRI,
       redirectUri: location.href.split('#')[0],
     });
     return { hasPca: Boolean(auth.pca), signedIn: auth.isSignedIn() };
@@ -96,3 +99,54 @@ test('MSAL falls back to the UMD global when given the UMD URL', async ({ page }
   expect(result.hasPca).toBe(true);
   expect(result.signedIn).toBe(false);
 });
+
+const badSources = [
+  {
+    label: 'a custom URL without SRI',
+    extra: { msalUmdUrl: 'https://msal-mirror.invalid/lib/msal-browser.min.js' },
+  },
+  {
+    label: 'a malformed SRI',
+    extra: {
+      msalUmdUrl: 'https://msal-mirror.invalid/lib/msal-browser.min.js',
+      msalUmdSri: 'sha384-short',
+    },
+  },
+  {
+    label: 'the legacy msalCdnUrl alias without SRI',
+    extra: { msalCdnUrl: 'https://msal-mirror.invalid/lib/msal-browser.min.js' },
+  },
+];
+
+for (const scenario of badSources) {
+  test(`rejects ${scenario.label} before any network request`, async ({ page }) => {
+    test.setTimeout(60_000);
+    await page.goto('/');
+
+    const requests = [];
+    page.on('request', (request) => requests.push(request.url()));
+
+    const outcome = await page.evaluate(async ({ cfg, extra }) => {
+      const { createMsalAuth } = await import('/src/adapters/auth-msal.js');
+      try {
+        await createMsalAuth({
+          ...cfg,
+          ...extra,
+          redirectUri: location.href.split('#')[0],
+        });
+        return { ok: true };
+      } catch (error) {
+        return { ok: false, name: error.name, message: error.message };
+      }
+    }, { cfg: config, extra: scenario.extra });
+
+    expect(outcome.ok).toBe(false);
+    expect(outcome.name).toBe('AuthError');
+    expect(outcome.message).toMatch(/SRI|msalUmdSri/);
+    expect(
+      requests.filter(
+        (url) => url.includes('msal-mirror.invalid') || url.includes('msal-browser'),
+      ),
+    ).toHaveLength(0);
+  });
+}

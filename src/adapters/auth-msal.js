@@ -98,13 +98,57 @@ function loadScript(url, integrity) {
 }
 
 /**
+ * SRI values we emit must be exactly `sha384-` + 64 base64 characters
+ * (48 bytes). Anything else is rejected before a request is made.
+ */
+export function validateSri(value) {
+  return typeof value === 'string' && /^sha384-[A-Za-z0-9+/]{64}$/.test(value);
+}
+
+function isHttpUrl(value) {
+  if (typeof value !== 'string' || !value.trim()) return false;
+  try {
+    const parsed = new URL(value);
+    return parsed.protocol === 'https:' || parsed.protocol === 'http:';
+  } catch {
+    return false;
+  }
+}
+
+/**
+ * Resolve which MSAL script to load, validating integrity **before** any
+ * network request. A custom mirror (msalUmdUrl or the legacy msalCdnUrl) is
+ * only allowed together with a well-formed sha384 SRI; otherwise this throws.
+ * @returns {{url: string, integrity: string}}
+ */
+export function resolveMsalSource(config = {}) {
+  const customUrl = config.msalUmdUrl || config.msalCdnUrl;
+  const sri = config.msalUmdSri;
+
+  if (customUrl) {
+    if (!isHttpUrl(customUrl)) {
+      throw new AuthError('自訂 MSAL 鏡像 URL 無效，必須是 http(s) 網址');
+    }
+    if (!validateSri(sri)) {
+      throw new AuthError(
+        '自訂 MSAL 鏡像必須提供有效的 sha384 SRI（msalUmdSri，sha384-<64 字元 base64>）',
+      );
+    }
+    return { url: customUrl, integrity: sri };
+  }
+
+  if (sri !== undefined && !validateSri(sri)) {
+    throw new AuthError('msalUmdSri 格式錯誤：需為 sha384-<64 字元 base64>');
+  }
+  return { url: DEFAULT_MSAL_UMD, integrity: sri ?? DEFAULT_MSAL_UMD_SRI };
+}
+
+/**
  * Default loader: the pinned UMD build, verified with SRI. No unhashed
  * fallback — if integrity fails the caller gets an AuthError.
  */
 async function loadDefaultMsal(config) {
-  const url = config.msalUmdUrl || config.msalCdnUrl || DEFAULT_MSAL_UMD;
-  const integrity =
-    config.msalUmdSri ?? (url === DEFAULT_MSAL_UMD ? DEFAULT_MSAL_UMD_SRI : undefined);
+  const { url, integrity } = resolveMsalSource(config);
   await loadScript(url, integrity);
   return resolveMsalConstructor(globalThis.msal);
 }
@@ -134,6 +178,7 @@ export async function createMsalAuth(config, { loadMsal } = {}) {
       PublicClientApplication = await loadDefaultMsal(config);
     }
   } catch (error) {
+    if (error instanceof AuthError) throw error;
     throw new AuthError('無法載入 MSAL.js，請檢查網路或 CDN 設定', error);
   }
   if (!PublicClientApplication) {

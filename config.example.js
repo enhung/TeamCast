@@ -33,9 +33,10 @@ window.TEAMCAST_CONFIG = {
   defaultWeeks: 4,
   locale: 'zh-TW',
 
-  // Optional: point at a pinned UMD build (classic script). The default is
-  // @azure/msal-browser 3.30.0 UMD with a fixed SRI hash; an integrity
-  // failure aborts instead of loading an unhashed copy.
+  // Optional: point at a pinned UMD build (classic script). A custom URL
+  // REQUIRES a well-formed msalUmdSri (`sha384-<64 base64 chars>`); missing or
+  // malformed SRI aborts before any request. The legacy msalCdnUrl alias
+  // follows the same rule. Default: @azure/msal-browser 3.30.0 UMD + fixed SRI.
   // msalUmdUrl: 'https://cdn.jsdelivr.net/npm/@azure/msal-browser@3.30.0/lib/msal-browser.min.js',
   // msalUmdSri: 'sha384-...',
 };

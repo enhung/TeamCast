@@ -201,8 +201,8 @@ window.TEAMCAST_CONFIG = {
 ## 執行測試
 
 ```bash
-npm test        # 91 個單元測試（node --test）
-npm run test:e2e  # 17 個 Playwright smoke tests（需要瀏覽器）
+npm test        # 96 個單元測試（node --test）
+npm run test:e2e  # 20 個 Playwright smoke tests（需要瀏覽器）
 ```
 
 單元測試涵蓋：
@@ -221,7 +221,7 @@ npm run test:e2e  # 17 個 Playwright smoke tests（需要瀏覽器）
 
 Playwright smoke（`tests/e2e/smoke.spec.js`、`tests/e2e/msal.spec.js`）：載入示範模式、編輯自己的格子並重新載入、
 B@地點、唯讀權限、主管統計與格子一致、全隊假日、批次填寫、2027 preset（含 2/4、2/10 調整放假）、
-CSV 下載（BOM）、語言切換、列印樣式、手機寬度無頁面溢出、預設 CDN 的 MSAL UMD+SRI 載入與 PCA 建構、SRI 失敗即中止、M365 啟動直達登入畫面、localStorage 配額失敗不留幽靈假日。
+CSV 下載（BOM）、語言切換、列印樣式、手機寬度無頁面溢出、預設 CDN 的 MSAL UMD+SRI 載入與 PCA 建構、SRI 失敗即中止、自訂鏡像缺 SRI／格式錯誤／舊別名皆在連網前拒絕、M365 啟動直達登入畫面、localStorage 配額失敗不留幽靈假日。
 
 首次跑 e2e 需安裝瀏覽器：
 
