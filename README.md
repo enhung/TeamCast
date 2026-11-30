@@ -201,8 +201,8 @@ window.TEAMCAST_CONFIG = {
 ## 執行測試
 
 ```bash
-npm test        # 67 個單元測試（node --test）
-npm run test:e2e  # 11 個 Playwright smoke tests（需要瀏覽器）
+npm test        # 86 個單元測試（node --test）
+npm run test:e2e  # 14 個 Playwright smoke tests（需要瀏覽器）
 ```
 
 單元測試涵蓋：
@@ -212,14 +212,17 @@ npm run test:e2e  # 11 個 Playwright smoke tests（需要瀏覽器）
 | `tests/codes.test.js` | 狀態碼解析／格式化、地點、假別、非法輸入 |
 | `tests/dates.test.js` | 週一制週範圍、工作日、ISO 週數、跨年（2026-12-28 → 2027-01-08）、時區安全 |
 | `tests/summary.test.js` | 每日／每週統計、篩選、空白、填寫率 |
-| `tests/holidays.test.js` | 全隊假日套用／取消、覆蓋規則、preset 載入與篩選 |
+| `tests/holidays.test.js` | 全隊假日套用／取消、覆蓋規則、preset 逐日核對與篩選 |
 | `tests/csv.test.js` | BOM、欄位順序、跳脫（逗號／引號／換行）、矩陣格式 |
 | `tests/local-adapter.test.js` | localStorage CRUD、upsert key、seed、reset、名單管理 |
 | `tests/graph-adapter.test.js` | mock fetch：filter／paging／create vs update／batch／429 retry／錯誤 |
+| `tests/auth-msal.test.js` | MSAL ESM／default export／UMD global 三種載入方式、登入與 token |
+| `tests/team-actions.test.js` | 全隊假日計畫、寫入成功、失敗回滾、批次部分成功後重新同步 |
 
-Playwright smoke（`tests/e2e/smoke.spec.js`）：載入示範模式、編輯自己的格子並重新載入、
-B@地點、唯讀權限、主管統計與格子一致、全隊假日、批次填寫、CSV 下載（BOM）、語言切換、
-列印樣式、手機寬度無頁面溢出。
+Playwright smoke（`tests/e2e/smoke.spec.js`、`tests/e2e/msal.spec.js`）：載入示範模式、編輯自己的格子並重新載入、
+B@地點、唯讀權限、主管統計與格子一致、全隊假日、批次填寫、2027 preset（含 2/4、2/10 調整放假）、
+CSV 下載（BOM）、語言切換、列印樣式、手機寬度無頁面溢出、預設 CDN 的 MSAL 載入與
+PCA 建構（ESM／UMD）。
 
 首次跑 e2e 需安裝瀏覽器：
 
@@ -323,11 +326,16 @@ deleteEntry(memberUpn, date): Promise<void>
 ## 國定假日 preset
 
 `data/holidays-tw-2026-2027.json` 內含 2026（民國115年）與 2027（民國116年）**週一至週五**
-的台灣國定假日與名稱，欄位 `date`、`name`，並註明來源。
+的台灣國定假日與名稱，欄位 `date`、`name`，並附官方來源。
 
-> ⚠️ `verified: false`：資料依行政院人事行政總處辦公日曆表整理，但**補班日、調整放假、
-> 縣市差異未納入**。套用前請對照[官方公告](https://www.dgpa.gov.tw/)。可以自行編輯此 JSON
-> 或直接用手動「設為全隊假日」。
+- 已逐日核對行政院人事行政總處
+  [115 年](https://www.dgpa.gov.tw/information?pid=12685&uid=41)與
+  [116 年](https://www.dgpa.gov.tw/information?pid=12982&uid=30)辦公日曆表（`verified: true`），
+  包含 2027/2/4 小年夜、2/10 春節補假、4/6 兒童節補假、12/31 開國紀念日補假。
+- **只列週一至週五**的放假日；週六日、例假日不列。現行規定已取消「調整上班日」補班，
+  因此沒有補班日。
+- 原住民族歲時祭儀、縣市差異與民間企業（勞基法）另行規定，未納入；需要時可自行編輯 JSON
+  或用手動「設為全隊假日」。
 
 ---
 
@@ -346,7 +354,7 @@ deleteEntry(memberUpn, date): Promise<void>
 ## 已知限制
 
 - 沒有請假簽核、假別額度、Outlook 行事曆同步或提醒（v2 可加 Teams/Power Automate 提醒）。
-- 假日 preset 需人工更新；不處理補班日。
+- 假日 preset 需每年人工更新（目前涵蓋 2026–2027）；原住民族歲時祭儀與縣市差異未納入。
 - Teams/Loop iframe 中的登入受瀏覽器彈窗政策影響，必要時請另開瀏覽器。
 - 成員篩選與週數偏好存在瀏覽器，不同裝置不共享。
 - 一次載入 8 週 × 30 人約 1,200 格；Graph 模式會分批寫入，仍建議錯開大量批次操作。

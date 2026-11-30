@@ -17,13 +17,17 @@ import {
 } from './dates.js';
 import { entryKey } from './entries.js';
 import {
-  applyTeamHoliday,
   indexPresetNames,
   parsePreset,
   presetWorkdays,
-  removeTeamHoliday,
   workdaysBetween,
 } from './holidays.js';
+import {
+  planHolidayPreset,
+  planRemoveTeamHoliday,
+  planTeamHoliday,
+  runTeamChange,
+} from './team-actions.js';
 import { isRowFilled } from './summary.js';
 import { csvFileName, buildLongCsv, buildMatrixCsv } from './csv.js';
 import { applyI18n, setLang, t } from './i18n.js';
@@ -342,63 +346,55 @@ async function setTeamHoliday({ date, name, overwrite = false }) {
     toast(t('editor.noPermission'), 'error');
     return;
   }
-  const before = new Map(state.entries.map((e) => [entryKey(e.memberUpn, e.date), e]));
-  const result = applyTeamHoliday(state.entries, {
-    date,
-    members: state.members,
-    overwrite,
+  const result = await runTeamChange({
+    adapter: state.adapter,
+    entries: state.entries,
+    holidayNames: state.holidayNames,
+    plan: ({ entries, holidayNames }) =>
+      planTeamHoliday({
+        entries,
+        holidayNames,
+        members: state.members,
+        date,
+        name,
+        overwrite,
+      }),
+    commit: applyTeamState,
+    resync: resyncTeamState,
   });
-  state.entries = result.entries;
-  if (name) state.holidayNames = { ...state.holidayNames, [date]: name };
-  else {
-    const next = { ...state.holidayNames };
-    delete next[date];
-    state.holidayNames = next;
-  }
   await persistHolidayNames();
-  renderBoard();
-
-  const changed = state.entries.filter((entry) => {
-    if (entry.date !== date) return false;
-    const old = before.get(entryKey(entry.memberUpn, entry.date));
-    return !old || old.code !== entry.code || old.note !== entry.note;
-  });
-  try {
-    await state.adapter.upsertEntries(changed);
-    toast(t('toast.saved'));
-  } catch (error) {
-    toast(t('toast.saveFailed', { msg: error.message }), 'error');
-  }
+  if (result.ok) toast(t('toast.saved'));
+  else toast(t('toast.saveFailed', { msg: result.error.message }), 'error');
 }
 
 async function unsetTeamHoliday(date) {
   if (!isManager()) return;
   const upnSet = new Set(state.members.map((m) => m.upn.toLowerCase()));
-  const removed = state.entries.filter(
+  const hasHoliday = state.entries.some(
     (entry) =>
-      entry.date === date &&
-      entry.code === 'N' &&
-      upnSet.has(entry.memberUpn.toLowerCase()),
+      entry.date === date && entry.code === 'N' && upnSet.has(entry.memberUpn.toLowerCase()),
   );
-  if (!removed.length) {
+  if (!hasHoliday) {
     toast(t('holiday.none'));
     return;
   }
-  const result = removeTeamHoliday(state.entries, { date, members: state.members });
-  state.entries = result.entries;
-  const next = { ...state.holidayNames };
-  delete next[date];
-  state.holidayNames = next;
+  const result = await runTeamChange({
+    adapter: state.adapter,
+    entries: state.entries,
+    holidayNames: state.holidayNames,
+    plan: ({ entries, holidayNames }) =>
+      planRemoveTeamHoliday({
+        entries,
+        holidayNames,
+        members: state.members,
+        date,
+      }),
+    commit: applyTeamState,
+    resync: resyncTeamState,
+  });
   await persistHolidayNames();
-  renderBoard();
-  try {
-    for (const entry of removed) {
-      await state.adapter.deleteEntry(entry.memberUpn, entry.date);
-    }
-    toast(t('holiday.removed', { n: removed.length }));
-  } catch (error) {
-    toast(t('toast.saveFailed', { msg: error.message }), 'error');
-  }
+  if (result.ok) toast(t('holiday.removed', { n: result.deleted }));
+  else toast(t('toast.saveFailed', { msg: result.error.message }), 'error');
 }
 
 async function applyPreset({ year, onlyRange = false, overwrite = false }) {
@@ -418,35 +414,55 @@ async function applyPreset({ year, onlyRange = false, overwrite = false }) {
     return;
   }
 
-  const before = new Map(state.entries.map((e) => [entryKey(e.memberUpn, e.date), e]));
-  let entries = state.entries;
-  let skipped = 0;
-  const names = { ...state.holidayNames };
-  for (const item of dates) {
-    const result = applyTeamHoliday(entries, {
-      date: item.date,
-      members: state.members,
-      overwrite,
-    });
-    entries = result.entries;
-    skipped += result.skipped;
-    if (item.name) names[item.date] = item.name;
-  }
-  state.entries = entries;
-  state.holidayNames = names;
-  await persistHolidayNames();
-  renderBoard();
-
-  const changed = state.entries.filter((entry) => {
-    const old = before.get(entryKey(entry.memberUpn, entry.date));
-    return !old || old.code !== entry.code || old.note !== entry.note;
+  const result = await runTeamChange({
+    adapter: state.adapter,
+    entries: state.entries,
+    holidayNames: state.holidayNames,
+    plan: ({ entries, holidayNames }) =>
+      planHolidayPreset({
+        entries,
+        holidayNames,
+        members: state.members,
+        presetDates: dates,
+        overwrite,
+      }),
+    commit: applyTeamState,
+    resync: resyncTeamState,
   });
-  try {
-    await state.adapter.upsertEntries(changed);
-    toast(t('holiday.applied', { n: dates.length, skipped }));
-  } catch (error) {
-    toast(t('toast.saveFailed', { msg: error.message }), 'error');
+  await persistHolidayNames();
+  if (result.ok) {
+    toast(t('holiday.applied', { n: dates.length, skipped: result.skipped }));
+  } else {
+    toast(t('toast.saveFailed', { msg: result.error.message }), 'error');
   }
+}
+
+function applyTeamState(next) {
+  state.entries = next.entries;
+  state.holidayNames = next.holidayNames;
+  renderBoard();
+}
+
+/**
+ * After a failed team write, re-read the affected dates so the grid matches
+ * whatever actually reached the backend (a batch can partially succeed).
+ */
+async function resyncTeamState({ planned }) {
+  const dates = [...new Set(planned.dates ?? [])].sort();
+  if (!dates.length) return null;
+  const server = await state.adapter.listEntries(dates[0], dates.at(-1));
+  const affected = new Set(dates);
+  const outside = state.entries.filter((entry) => !affected.has(entry.date));
+  const entries = [...outside, ...server.filter((entry) => affected.has(entry.date))];
+  const holidayNames = { ...state.holidayNames };
+  for (const date of dates) {
+    const hasN = server.some((entry) => entry.date === date && entry.code === 'N');
+    if (!hasN) delete holidayNames[date];
+    else if (!holidayNames[date] && planned.holidayNames?.[date]) {
+      holidayNames[date] = planned.holidayNames[date];
+    }
+  }
+  return { entries, holidayNames };
 }
 
 async function persistHolidayNames() {
