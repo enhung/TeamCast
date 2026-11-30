@@ -1,0 +1,20 @@
+{
+  "name": "teamcast",
+  "version": "1.0.0",
+  "description": "Team attendance forecast — 團隊出勤預報 (static, GitHub Pages ready)",
+  "type": "module",
+  "private": true,
+  "license": "MIT",
+  "scripts": {
+    "start": "node scripts/serve.mjs",
+    "test": "node --test tests/*.test.js",
+    "test:e2e": "playwright test",
+    "test:all": "npm test && npm run test:e2e"
+  },
+  "devDependencies": {
+    "@playwright/test": "^1.56.0"
+  },
+  "engines": {
+    "node": ">=20"
+  }
+}

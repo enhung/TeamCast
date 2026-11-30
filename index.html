@@ -1,0 +1,311 @@
+<!doctype html>
+<html lang="zh-Hant">
+  <head>
+    <meta charset="utf-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover" />
+    <meta name="color-scheme" content="light" />
+    <meta name="theme-color" content="#0f766e" />
+    <title>TeamCast · 團隊出勤預報</title>
+    <meta
+      name="description"
+      content="TeamCast 團隊出勤預報：用 O/H/B/N/P 標記未來幾週的進辦公室、在家工作、出差與休假，主管一眼看統計。"
+    />
+    <link rel="icon" href="./assets/favicon.svg" type="image/svg+xml" />
+    <link rel="stylesheet" href="./styles/app.css" />
+  </head>
+  <body>
+    <a class="skip-link" href="#main">跳至主內容</a>
+
+    <header class="appbar">
+      <div class="brand">
+        <img class="brand-logo" src="./assets/logo.svg" alt="" width="34" height="34" />
+        <div class="brand-text">
+          <h1>TeamCast</h1>
+          <p data-i18n="app.subtitle">團隊出勤預報</p>
+        </div>
+        <span id="demo-badge" class="badge badge-demo" hidden data-i18n="mode.demo">示範模式</span>
+      </div>
+      <div class="appbar-actions">
+        <button id="btn-lang" class="btn btn-ghost" type="button" title="Language">EN</button>
+        <button id="btn-settings" class="btn btn-ghost" type="button" data-i18n="action.settings">設定</button>
+        <button id="btn-login" class="btn btn-primary" type="button" hidden data-i18n="action.login">登入</button>
+        <button id="btn-logout" class="btn btn-ghost" type="button" hidden data-i18n="action.logout">登出</button>
+      </div>
+    </header>
+
+    <div id="loading" class="loading" role="status">
+      <span class="spinner" aria-hidden="true"></span>
+      <span data-i18n="loading">載入中…</span>
+    </div>
+
+    <section id="signin" class="signin card" hidden>
+      <h2 data-i18n="signin.title">登入 Microsoft 365</h2>
+      <p data-i18n="signin.body">使用公司帳號登入，讀寫團隊的 SharePoint 清單。</p>
+      <div class="signin-actions">
+        <button id="btn-signin-popup" class="btn btn-primary" type="button" data-i18n="signin.button">
+          使用 Microsoft 帳號登入
+        </button>
+        <button id="btn-signin-redirect" class="btn" type="button" data-i18n="signin.redirect">
+          改用重新導向登入
+        </button>
+      </div>
+      <p class="muted small" data-i18n="signin.hint"></p>
+      <p id="signin-error" class="error-text" role="alert" hidden></p>
+    </section>
+
+    <main id="main" hidden>
+      <section class="toolbar card" aria-labelledby="range-label">
+        <div class="weeknav">
+          <div class="btn-group" role="group" aria-label="週次導覽">
+            <button id="btn-prev" class="btn" type="button" data-i18n="nav.prev">上一週</button>
+            <button id="btn-this-week" class="btn" type="button" data-i18n="nav.thisWeek">本週</button>
+            <button id="btn-next" class="btn" type="button" data-i18n="nav.next">下一週</button>
+          </div>
+          <div class="range-picker">
+            <label for="week-count" class="muted" data-i18n="range.weeks">週數</label>
+            <select id="week-count" class="select">
+              <option value="1">1</option>
+              <option value="2">2</option>
+              <option value="4" selected>4</option>
+              <option value="6">6</option>
+              <option value="8">8</option>
+            </select>
+            <span id="range-label" class="range-label"></span>
+          </div>
+        </div>
+        <div class="actions">
+          <button id="btn-bulk" class="btn" type="button" data-i18n="action.bulk">批次填寫</button>
+          <button id="btn-holidays" class="btn" type="button" data-i18n="action.holidays">國定假日設定</button>
+          <button id="btn-export" class="btn" type="button" data-i18n="action.export">匯出 CSV</button>
+          <button id="btn-print" class="btn" type="button" data-i18n="action.print">列印</button>
+        </div>
+      </section>
+
+      <section class="filters card" aria-label="檢視與篩選">
+        <div id="role-switch" class="segmented" role="group" aria-label="示範角色" hidden>
+          <button type="button" data-role="member" class="is-active" data-i18n="role.member">成員</button>
+          <button type="button" data-role="manager" data-i18n="role.manager">主管</button>
+        </div>
+
+        <details id="member-filter" class="member-filter">
+          <summary>
+            <span data-i18n="filters.members">篩選成員</span>
+            <span id="filter-count" class="pill"></span>
+          </summary>
+          <div class="filter-panel">
+            <div class="filter-tools">
+              <button id="filter-all" class="link-btn" type="button" data-i18n="filters.all">全選</button>
+              <button id="filter-none" class="link-btn" type="button" data-i18n="filters.none">全不選</button>
+            </div>
+            <div id="filter-list" class="filter-list"></div>
+          </div>
+        </details>
+
+        <label class="check">
+          <input id="only-unfilled" type="checkbox" />
+          <span data-i18n="filters.onlyUnfilled">只顯示未填</span>
+        </label>
+        <label class="check">
+          <input id="hide-filled" type="checkbox" />
+          <span data-i18n="filters.hideFilled">隱藏已填滿的成員</span>
+        </label>
+        <span id="me-label" class="me-label"></span>
+      </section>
+
+      <section class="card grid-card" aria-label="出勤預報">
+        <div id="grid" class="grid-scroll"></div>
+        <p id="hidden-rows" class="muted small hidden-note" hidden></p>
+      </section>
+
+      <section id="weekly-card" class="card" hidden>
+        <div class="card-head">
+          <h2 data-i18n="stats.weekly">每週統計</h2>
+        </div>
+        <div id="weekly-stats" class="table-scroll"></div>
+      </section>
+
+      <section class="legend card" aria-label="圖例">
+        <span class="legend-title" data-i18n="legend">圖例</span>
+        <span class="legend-item"><i class="legend-chip code-O">O</i><span data-i18n="code.O">進辦公室</span></span>
+        <span class="legend-item"><i class="legend-chip code-H">H</i><span data-i18n="code.H">在家工作</span></span>
+        <span class="legend-item"><i class="legend-chip code-B">B</i><span data-i18n="code.B">出差</span></span>
+        <span class="legend-item"><i class="legend-chip code-N">N</i><span data-i18n="code.N">國定假日</span></span>
+        <span class="legend-item"><i class="legend-chip code-P">P</i><span data-i18n="code.P">休假</span></span>
+        <span class="legend-item"><i class="legend-chip is-blank"></i><span data-i18n="code.blank">未填</span></span>
+        <span class="legend-item muted small" data-i18n="legend.note">圓點表示有備註</span>
+      </section>
+    </main>
+
+    <footer class="footer">
+      <p data-i18n="footer.note"></p>
+    </footer>
+
+    <div id="toasts" class="toasts" aria-live="polite" aria-atomic="false"></div>
+
+    <!-- cell editor -->
+    <dialog id="cell-editor" class="sheet" aria-labelledby="cell-title">
+      <form method="dialog" id="cell-form" class="sheet-body">
+        <header class="sheet-head">
+          <div>
+            <h2 id="cell-title"></h2>
+            <p id="cell-sub" class="muted small"></p>
+          </div>
+          <button type="submit" value="cancel" class="icon-btn" data-i18n-aria-label="action.close" aria-label="關閉">×</button>
+        </header>
+        <div class="field">
+          <span class="field-label" data-i18n="editor.codeLabel">狀態</span>
+          <div id="cell-codes" class="code-picker"></div>
+        </div>
+        <div id="cell-location-row" class="field" hidden>
+          <label for="cell-location" class="field-label" data-i18n="editor.location">地點</label>
+          <input id="cell-location" class="input" type="text" maxlength="60" autocomplete="off" />
+        </div>
+        <div id="cell-leave-row" class="field" hidden>
+          <label for="cell-leave" class="field-label" data-i18n="editor.leaveType">假別</label>
+          <select id="cell-leave" class="select"></select>
+        </div>
+        <div class="field">
+          <label for="cell-note" class="field-label" data-i18n="editor.note">備註</label>
+          <input id="cell-note" class="input" type="text" maxlength="200" autocomplete="off" data-i18n-placeholder="editor.notePlaceholder" />
+        </div>
+        <footer class="sheet-foot">
+          <button type="submit" value="cancel" class="btn" data-i18n="action.cancel">取消</button>
+          <button type="submit" value="save" class="btn btn-primary" data-i18n="action.save">儲存</button>
+        </footer>
+      </form>
+    </dialog>
+
+    <!-- bulk fill -->
+    <dialog id="bulk-dialog" class="sheet" aria-labelledby="bulk-title">
+      <form method="dialog" class="sheet-body">
+        <header class="sheet-head">
+          <h2 id="bulk-title" data-i18n="bulk.title">批次填寫</h2>
+          <button type="submit" value="cancel" class="icon-btn" aria-label="關閉" data-i18n-aria-label="action.close">×</button>
+        </header>
+        <div id="bulk-member-row" class="field">
+          <label for="bulk-member" class="field-label" data-i18n="bulk.member">成員</label>
+          <select id="bulk-member" class="select"></select>
+        </div>
+        <label id="bulk-team-row" class="check" hidden>
+          <input id="bulk-team" type="checkbox" />
+          <span data-i18n="bulk.team">套用到全隊</span>
+        </label>
+        <div class="field-row">
+          <div class="field">
+            <label for="bulk-from" class="field-label" data-i18n="bulk.from">起始日</label>
+            <input id="bulk-from" class="input" type="date" required />
+          </div>
+          <div class="field">
+            <label for="bulk-to" class="field-label" data-i18n="bulk.to">結束日</label>
+            <input id="bulk-to" class="input" type="date" required />
+          </div>
+        </div>
+        <p id="bulk-preview" class="muted small"></p>
+        <div class="field">
+          <span class="field-label" data-i18n="bulk.code">套用狀態</span>
+          <div id="bulk-codes" class="code-picker"></div>
+        </div>
+        <div id="bulk-location-row" class="field" hidden>
+          <label for="bulk-location" class="field-label" data-i18n="editor.location">地點</label>
+          <input id="bulk-location" class="input" type="text" maxlength="60" autocomplete="off" />
+        </div>
+        <div id="bulk-leave-row" class="field" hidden>
+          <label for="bulk-leave" class="field-label" data-i18n="editor.leaveType">假別</label>
+          <select id="bulk-leave" class="select"></select>
+        </div>
+        <div class="field">
+          <label for="bulk-note" class="field-label" data-i18n="editor.note">備註</label>
+          <input id="bulk-note" class="input" type="text" maxlength="200" autocomplete="off" />
+        </div>
+        <label class="check"><input id="bulk-skip-filled" type="checkbox" checked /><span data-i18n="bulk.skipFilled">跳過已填寫的格子</span></label>
+        <label class="check"><input id="bulk-skip-holiday" type="checkbox" checked /><span data-i18n="bulk.skipHoliday">跳過國定假日 (N)</span></label>
+        <footer class="sheet-foot">
+          <button type="submit" value="cancel" class="btn" data-i18n="action.cancel">取消</button>
+          <button type="submit" value="apply" class="btn btn-primary" data-i18n="action.apply">套用</button>
+        </footer>
+      </form>
+    </dialog>
+
+    <!-- holidays -->
+    <dialog id="holiday-dialog" class="sheet" aria-labelledby="holiday-title">
+      <form method="dialog" class="sheet-body">
+        <header class="sheet-head">
+          <h2 id="holiday-title" data-i18n="holiday.title">國定假日設定</h2>
+          <button type="submit" value="cancel" class="icon-btn" aria-label="關閉" data-i18n-aria-label="action.close">×</button>
+        </header>
+        <div class="field-row">
+          <div class="field">
+            <label for="holiday-date" class="field-label" data-i18n="holiday.date">日期</label>
+            <input id="holiday-date" class="input" type="date" required />
+          </div>
+          <div class="field">
+            <label for="holiday-name" class="field-label" data-i18n="holiday.name">假日名稱（選填）</label>
+            <input id="holiday-name" class="input" type="text" maxlength="60" autocomplete="off" />
+          </div>
+        </div>
+        <label class="check"><input id="holiday-overwrite" type="checkbox" /><span data-i18n="holiday.overwrite">同時覆蓋出差 (B) 與休假 (P)</span></label>
+        <p class="muted small" data-i18n="holiday.desc"></p>
+        <div class="dialog-actions">
+          <button id="holiday-set" type="button" class="btn btn-primary" data-i18n="holiday.setTeam">設為全隊假日</button>
+          <button id="holiday-remove" type="button" class="btn btn-danger" data-i18n="holiday.removeTeam">取消全隊假日</button>
+        </div>
+        <hr class="divider" />
+        <h3 data-i18n="holiday.preset">台灣假日 preset</h3>
+        <div class="field-row">
+          <div class="field">
+            <label for="holiday-year" class="field-label" data-i18n="holiday.presetYear">年份</label>
+            <select id="holiday-year" class="select"></select>
+          </div>
+          <label class="check inline"><input id="holiday-scope" type="checkbox" checked /><span data-i18n="holiday.presetScope">只套用目前檢視範圍</span></label>
+        </div>
+        <div class="dialog-actions">
+          <button id="holiday-apply-preset" type="button" class="btn" data-i18n="holiday.applyPreset">套用 preset</button>
+        </div>
+        <p id="holiday-source" class="muted small"></p>
+        <p class="muted small" data-i18n="holiday.verify"></p>
+        <footer class="sheet-foot">
+          <button type="submit" value="cancel" class="btn" data-i18n="action.close">關閉</button>
+        </footer>
+      </form>
+    </dialog>
+
+    <!-- export -->
+    <dialog id="export-dialog" class="sheet" aria-labelledby="export-title">
+      <form method="dialog" class="sheet-body">
+        <header class="sheet-head">
+          <h2 id="export-title" data-i18n="export.title">匯出 CSV</h2>
+          <button type="submit" value="cancel" class="icon-btn" aria-label="關閉" data-i18n-aria-label="action.close">×</button>
+        </header>
+        <button id="export-long" type="button" class="option-card">
+          <strong data-i18n="export.long">逐筆格式</strong>
+          <span class="muted small" data-i18n="export.longDesc"></span>
+        </button>
+        <button id="export-matrix" type="button" class="option-card">
+          <strong data-i18n="export.matrix">矩陣格式</strong>
+          <span class="muted small" data-i18n="export.matrixDesc"></span>
+        </button>
+        <p class="muted small" data-i18n="export.note"></p>
+        <footer class="sheet-foot">
+          <button type="submit" value="cancel" class="btn" data-i18n="action.cancel">取消</button>
+        </footer>
+      </form>
+    </dialog>
+
+    <!-- settings -->
+    <dialog id="settings-dialog" class="sheet" aria-labelledby="settings-title">
+      <form method="dialog" class="sheet-body">
+        <header class="sheet-head">
+          <h2 id="settings-title" data-i18n="settings.title">設定</h2>
+          <button type="submit" value="cancel" class="icon-btn" aria-label="關閉" data-i18n-aria-label="action.close">×</button>
+        </header>
+        <div id="settings-body"></div>
+        <footer class="sheet-foot">
+          <button type="submit" value="cancel" class="btn" data-i18n="action.close">關閉</button>
+        </footer>
+      </form>
+    </dialog>
+
+    <script src="./config.js"></script>
+    <script type="module" src="./src/app.js"></script>
+  </body>
+</html>
