@@ -179,6 +179,44 @@ test('applying the 2027 preset sets the adjusted holidays to N', async ({ page }
   await expect(page.locator('.cell[data-date="2027-02-10"].code-N')).toHaveCount(6);
 });
 
+test('a localStorage quota failure leaves no phantom holiday cells', async ({ page }) => {
+  await page.addInitScript(() => {
+    const original = Storage.prototype.setItem;
+    let failWrites = false;
+    Storage.prototype.setItem = function patchedSetItem(key, value) {
+      if (failWrites && key === 'teamcast.demo.v1') {
+        throw new DOMException('QuotaExceededError', 'QuotaExceededError');
+      }
+      return original.call(this, key, value);
+    };
+    window.__teamcastFailWrites = () => {
+      failWrites = true;
+    };
+  });
+
+  await openDemo(page);
+  await page.locator('#role-switch button[data-role="manager"]').click();
+  const date = await page.locator('.cell').nth(25).getAttribute('data-date');
+  await page.evaluate(() => window.__teamcastFailWrites());
+
+  await page.locator('#btn-holidays').click();
+  await page.locator('#holiday-date').fill(date);
+  await page.locator('#holiday-set').click();
+
+  await expect(page.locator('.toast').last()).toContainText('儲存失敗');
+  await expect(page.locator(`.cell[data-date="${date}"].code-N`)).toHaveCount(0);
+
+  await page.reload();
+  await expect(page.locator('#main')).toBeVisible();
+  await expect(page.locator(`.cell[data-date="${date}"].code-N`)).toHaveCount(0);
+
+  const stored = await page.evaluate((day) => {
+    const state = JSON.parse(localStorage.getItem('teamcast.demo.v1'));
+    return state.entries.filter((entry) => entry.date === day && entry.code === 'N').length;
+  }, date);
+  expect(stored).toBe(0);
+});
+
 test('print stylesheet hides the toolbar and keeps the grid', async ({ page }) => {
   await openDemo(page);
   await page.emulateMedia({ media: 'print' });
