@@ -2,11 +2,11 @@
  * MSAL.js browser authentication (authorization code + PKCE, SPA platform).
  *
  * The library is pinned to one version and loaded lazily, so demo mode needs no
- * network at all. MSAL ships both an ESM bundle and a UMD bundle; depending on
- * the CDN/version the ESM module can come back without exports while the
- * constructor is attached to `globalThis.msal`. `resolveMsalConstructor()`
- * accepts either shape, and the default path tries the ESM bundle first and
- * falls back to the pinned UMD build (with SRI) loaded as a classic script.
+ * network at all. By default the **UMD build is loaded as a classic script with
+ * a fixed SRI hash** and the constructor is taken from `globalThis.msal`.
+ * If the integrity check fails we abort with an AuthError instead of silently
+ * executing another (unhashed) copy. `resolveMsalConstructor()` still accepts
+ * an ESM module or default export when a test/custom loader injects one.
  *
  * No client secret is used or stored.
  */
@@ -14,7 +14,6 @@
 export const GRAPH_SCOPES = ['User.Read', 'Sites.ReadWrite.All'];
 
 export const MSAL_VERSION = '3.30.0';
-export const DEFAULT_MSAL_ESM = `https://cdn.jsdelivr.net/npm/@azure/msal-browser@${MSAL_VERSION}/+esm`;
 export const DEFAULT_MSAL_UMD = `https://cdn.jsdelivr.net/npm/@azure/msal-browser@${MSAL_VERSION}/lib/msal-browser.min.js`;
 /** sha384 of the pinned UMD file above; update together with MSAL_VERSION. */
 export const DEFAULT_MSAL_UMD_SRI =
@@ -86,27 +85,27 @@ function loadScript(url, integrity) {
       },
       { once: true },
     );
-    script.addEventListener('error', () => reject(new Error(`Failed to load ${url}`)), {
-      once: true,
-    });
+    script.addEventListener(
+      'error',
+      () => {
+        script.remove();
+        reject(new Error(`Failed to load ${url}`));
+      },
+      { once: true },
+    );
     document.head.append(script);
   });
 }
 
+/**
+ * Default loader: the pinned UMD build, verified with SRI. No unhashed
+ * fallback — if integrity fails the caller gets an AuthError.
+ */
 async function loadDefaultMsal(config) {
-  const esmUrl = config.msalCdnUrl || DEFAULT_MSAL_ESM;
-  try {
-    const module = await import(/* @vite-ignore */ esmUrl);
-    const fromModule = resolveMsalConstructor(module, globalThis.msal);
-    if (fromModule) return fromModule;
-  } catch {
-    /* fall through to the UMD script */
-  }
-
-  const umdUrl = config.msalUmdUrl || (config.msalCdnUrl ? config.msalCdnUrl : DEFAULT_MSAL_UMD);
+  const url = config.msalUmdUrl || config.msalCdnUrl || DEFAULT_MSAL_UMD;
   const integrity =
-    config.msalUmdUrl || config.msalCdnUrl ? undefined : DEFAULT_MSAL_UMD_SRI;
-  await loadScript(umdUrl, integrity);
+    config.msalUmdSri ?? (url === DEFAULT_MSAL_UMD ? DEFAULT_MSAL_UMD_SRI : undefined);
+  await loadScript(url, integrity);
   return resolveMsalConstructor(globalThis.msal);
 }
 

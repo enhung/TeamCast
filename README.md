@@ -201,8 +201,8 @@ window.TEAMCAST_CONFIG = {
 ## 執行測試
 
 ```bash
-npm test        # 86 個單元測試（node --test）
-npm run test:e2e  # 15 個 Playwright smoke tests（需要瀏覽器）
+npm test        # 91 個單元測試（node --test）
+npm run test:e2e  # 16 個 Playwright smoke tests（需要瀏覽器）
 ```
 
 單元測試涵蓋：
@@ -214,14 +214,14 @@ npm run test:e2e  # 15 個 Playwright smoke tests（需要瀏覽器）
 | `tests/summary.test.js` | 每日／每週統計、篩選、空白、填寫率 |
 | `tests/holidays.test.js` | 全隊假日套用／取消、覆蓋規則、preset 逐日核對與篩選 |
 | `tests/csv.test.js` | BOM、欄位順序、跳脫（逗號／引號／換行）、矩陣格式 |
-| `tests/local-adapter.test.js` | localStorage CRUD、upsert key、seed、reset、名單管理 |
+| `tests/local-adapter.test.js` | localStorage CRUD、upsert key、seed、reset、名單管理、QuotaExceededError 時保留上次成功寫入 |
 | `tests/graph-adapter.test.js` | mock fetch：filter／paging／create vs update／batch／429 retry／錯誤 |
-| `tests/auth-msal.test.js` | MSAL ESM／default export／UMD global 三種載入方式、登入與 token |
+| `tests/auth-msal.test.js` | MSAL 建構子解析（ESM／default export／UMD global）、登入與 token |
 | `tests/team-actions.test.js` | 全隊假日計畫、寫入成功、失敗回滾、批次部分成功後重新同步 |
 
 Playwright smoke（`tests/e2e/smoke.spec.js`、`tests/e2e/msal.spec.js`）：載入示範模式、編輯自己的格子並重新載入、
 B@地點、唯讀權限、主管統計與格子一致、全隊假日、批次填寫、2027 preset（含 2/4、2/10 調整放假）、
-CSV 下載（BOM）、語言切換、列印樣式、手機寬度無頁面溢出、預設 CDN 的 MSAL 載入與 PCA 建構（ESM／UMD）、M365 啟動直達登入畫面。
+CSV 下載（BOM）、語言切換、列印樣式、手機寬度無頁面溢出、預設 CDN 的 MSAL UMD+SRI 載入與 PCA 建構、SRI 失敗即中止、M365 啟動直達登入畫面。
 
 首次跑 e2e 需安裝瀏覽器：
 

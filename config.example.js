@@ -33,10 +33,9 @@ window.TEAMCAST_CONFIG = {
   defaultWeeks: 4,
   locale: 'zh-TW',
 
-  // Optional: pin a different MSAL build. The URL may be an ESM bundle
-  // (module exports) or the UMD build (constructor on globalThis.msal).
-  // Defaults: jsDelivr ESM bundle for the pinned version, with the UMD build
-  // + SRI as fallback.
-  // msalCdnUrl: 'https://cdn.jsdelivr.net/npm/@azure/msal-browser@3.30.0/+esm',
+  // Optional: point at a pinned UMD build (classic script). The default is
+  // @azure/msal-browser 3.30.0 UMD with a fixed SRI hash; an integrity
+  // failure aborts instead of loading an unhashed copy.
   // msalUmdUrl: 'https://cdn.jsdelivr.net/npm/@azure/msal-browser@3.30.0/lib/msal-browser.min.js',
+  // msalUmdSri: 'sha384-...',
 };
