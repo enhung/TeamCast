@@ -7,6 +7,7 @@ import {
   STORAGE_KEY,
   memoryStorage,
 } from '../src/adapters/local-adapter.js';
+import { planTeamHoliday, runTeamChange } from '../src/team-actions.js';
 
 const TODAY = new Date(2026, 10, 30); // Monday 2026-11-30
 
@@ -163,6 +164,172 @@ test('holiday names persist', async () => {
   assert.deepEqual(await adapter.getHolidayNames(), {});
   await adapter.setHolidayNames({ '2027-01-01': '開國紀念日' });
   assert.deepEqual(await adapter.getHolidayNames(), { '2027-01-01': '開國紀念日' });
+});
+
+function quotaStorage() {
+  const base = memoryStorage();
+  let writesLeft = Infinity;
+  return {
+    base,
+    storage: {
+      getItem: (key) => base.getItem(key),
+      setItem: (key, value) => {
+        if (writesLeft <= 0) {
+          const error = new Error('QuotaExceededError');
+          error.name = 'QuotaExceededError';
+          throw error;
+        }
+        writesLeft -= 1;
+        base.setItem(key, value);
+      },
+      removeItem: (key) => base.removeItem(key),
+    },
+    failAfter(writes) {
+      writesLeft = writes;
+    },
+  };
+}
+
+test('a failed write keeps the previous in-memory and persisted state', async () => {
+  const q = quotaStorage();
+  const adapter = new LocalStorageAdapter({ storage: q.storage, today: TODAY });
+  await adapter.init();
+
+  const upn = DEMO_MEMBERS[0].upn;
+  const date = '2027-01-04';
+  await adapter.upsertEntry({
+    memberUpn: upn,
+    memberName: DEMO_MEMBERS[0].name,
+    date,
+    code: 'H',
+  });
+
+  q.failAfter(0);
+  await assert.rejects(
+    () =>
+      adapter.upsertEntry({
+        memberUpn: upn,
+        memberName: DEMO_MEMBERS[0].name,
+        date,
+        code: 'N',
+      }),
+    (error) => error.name === 'QuotaExceededError',
+  );
+
+  const rows = await adapter.listEntries(date, date);
+  assert.equal(rows.find((entry) => entry.memberUpn === upn).code, 'H');
+
+  const persisted = JSON.parse(q.base.getItem(STORAGE_KEY));
+  const persistedEntry = persisted.entries.find(
+    (entry) => entry.memberUpn === upn && entry.date === date,
+  );
+  assert.equal(persistedEntry.code, 'H');
+
+  const reloaded = new LocalStorageAdapter({ storage: q.base, today: TODAY });
+  await reloaded.init();
+  const afterReload = await reloaded.listEntries(date, date);
+  assert.equal(
+    afterReload.find((entry) => entry.memberUpn === upn && entry.date === date).code,
+    'H',
+  );
+});
+
+test('a failed holiday-name write keeps the previous names', async () => {
+  const q = quotaStorage();
+  const adapter = new LocalStorageAdapter({ storage: q.storage, today: TODAY });
+  await adapter.init();
+  await adapter.setHolidayNames({ '2027-01-01': '開國紀念日' });
+
+  q.failAfter(0);
+  await assert.rejects(() => adapter.setHolidayNames({ '2027-02-04': '小年夜' }), {
+    name: 'QuotaExceededError',
+  });
+  assert.deepEqual(await adapter.getHolidayNames(), { '2027-01-01': '開國紀念日' });
+});
+
+test('a failed batch leaves only the entries that were written', async () => {
+  const q = quotaStorage();
+  const adapter = new LocalStorageAdapter({ storage: q.storage, today: TODAY });
+  await adapter.init();
+  const upn = DEMO_MEMBERS[0].upn;
+
+  q.failAfter(1);
+  await assert.rejects(
+    () =>
+      adapter.upsertEntries(
+        ['2027-03-01', '2027-03-02', '2027-03-03'].map((date) => ({
+          memberUpn: upn,
+          memberName: DEMO_MEMBERS[0].name,
+          date,
+          code: 'O',
+        })),
+      ),
+    { name: 'QuotaExceededError' },
+  );
+
+  const rows = await adapter.listEntries('2027-03-01', '2027-03-03');
+  assert.deepEqual(rows.map((entry) => entry.date), ['2027-03-01']);
+  const persisted = JSON.parse(q.base.getItem(STORAGE_KEY));
+  assert.equal(
+    persisted.entries.filter((entry) => entry.date.startsWith('2027-03-')).length,
+    1,
+  );
+});
+
+test('a failed delete keeps the entry', async () => {
+  const q = quotaStorage();
+  const adapter = new LocalStorageAdapter({ storage: q.storage, today: TODAY });
+  await adapter.init();
+  const upn = DEMO_MEMBERS[0].upn;
+  await adapter.upsertEntry({
+    memberUpn: upn,
+    memberName: DEMO_MEMBERS[0].name,
+    date: '2027-04-01',
+    code: 'O',
+  });
+
+  q.failAfter(0);
+  await assert.rejects(() => adapter.deleteEntry(upn, '2027-04-01'), {
+    name: 'QuotaExceededError',
+  });
+  const rows = await adapter.listEntries('2027-04-01', '2027-04-01');
+  assert.equal(rows.length, 1);
+});
+
+test('a failed team holiday leaves no unsaved N cells on screen or in storage', async () => {
+  const q = quotaStorage();
+  const adapter = new LocalStorageAdapter({ storage: q.storage, today: TODAY });
+  await adapter.init();
+  const members = await adapter.listMembers();
+  const date = '2027-05-03';
+
+  q.failAfter(0);
+  const commits = [];
+  const result = await runTeamChange({
+    adapter,
+    entries: await adapter.listEntries(date, date),
+    holidayNames: {},
+    plan: (state) =>
+      planTeamHoliday({
+        ...state,
+        members,
+        date,
+        name: '測試假日',
+      }),
+    commit: (next) => commits.push(next),
+    resync: async ({ planned }) => ({
+      entries: await adapter.listEntries(planned.dates[0], planned.dates.at(-1)),
+      holidayNames: {},
+    }),
+  });
+
+  assert.equal(result.ok, false);
+  const stored = await adapter.listEntries(date, date);
+  assert.equal(stored.filter((entry) => entry.code === 'N').length, 0);
+  const visible = commits.at(-1).entries.filter(
+    (entry) => entry.date === date && entry.code === 'N',
+  );
+  assert.equal(visible.length, 0);
 });
 
 test('state is written to the configured storage key', async () => {

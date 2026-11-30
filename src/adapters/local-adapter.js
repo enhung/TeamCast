@@ -102,8 +102,9 @@ export class LocalStorageAdapter {
   async init() {
     this.state = this._read();
     if (!this.state) {
-      this.state = createDemoState(this.today);
-      this._write();
+      const seeded = createDemoState(this.today);
+      this.storage.setItem(this.key, JSON.stringify(seeded));
+      this.state = seeded;
     }
   }
 
@@ -119,12 +120,22 @@ export class LocalStorageAdapter {
     }
   }
 
-  _write() {
-    this.storage.setItem(this.key, JSON.stringify(this.state));
-  }
-
   _ensure() {
     if (!this.state) throw new Error('Adapter not initialized');
+  }
+
+  /**
+   * Apply a mutation on a clone, persist it, and only then swap it in.
+   * A failed storage write (e.g. QuotaExceededError) leaves both `state` and
+   * storage at the last successful write.
+   */
+  _mutate(mutator) {
+    this._ensure();
+    const next = JSON.parse(JSON.stringify(this.state));
+    const result = mutator(next);
+    this.storage.setItem(this.key, JSON.stringify(next));
+    this.state = next;
+    return result;
   }
 
   async getCurrentUser() {
@@ -148,12 +159,13 @@ export class LocalStorageAdapter {
     this._ensure();
     const next = normalizeEntry(entry);
     const key = entryKey(next.memberUpn, next.date);
-    const index = this.state.entries.findIndex(
-      (e) => entryKey(e.memberUpn, e.date) === key,
-    );
-    if (index >= 0) this.state.entries[index] = next;
-    else this.state.entries.push(next);
-    this._write();
+    this._mutate((state) => {
+      const index = state.entries.findIndex(
+        (e) => entryKey(e.memberUpn, e.date) === key,
+      );
+      if (index >= 0) state.entries[index] = next;
+      else state.entries.push(next);
+    });
     return { ...next };
   }
 
@@ -166,10 +178,11 @@ export class LocalStorageAdapter {
   async deleteEntry(memberUpn, date) {
     this._ensure();
     const key = entryKey(memberUpn, date);
-    this.state.entries = this.state.entries.filter(
-      (e) => entryKey(e.memberUpn, e.date) !== key,
-    );
-    this._write();
+    this._mutate((state) => {
+      state.entries = state.entries.filter(
+        (e) => entryKey(e.memberUpn, e.date) !== key,
+      );
+    });
   }
 
   /* ---------------- demo-only extras ---------------- */
@@ -180,13 +193,13 @@ export class LocalStorageAdapter {
   }
 
   async setRole(role) {
-    this._ensure();
-    this.state.role = role === 'manager' ? 'manager' : 'member';
-    if (this.state.role === 'member' && this.isManager(this.state.currentUser.upn)) {
-      const firstMember = this.state.members.find((m) => !this.isManager(m.upn));
-      if (firstMember) this.state.currentUser = { ...firstMember };
-    }
-    this._write();
+    this._mutate((state) => {
+      state.role = role === 'manager' ? 'manager' : 'member';
+      if (state.role === 'member' && this.isManager(state.currentUser.upn)) {
+        const firstMember = state.members.find((m) => !this.isManager(m.upn));
+        if (firstMember) state.currentUser = { ...firstMember };
+      }
+    });
   }
 
   isManager(upn) {
@@ -194,47 +207,48 @@ export class LocalStorageAdapter {
   }
 
   async setCurrentUser(upn) {
-    this._ensure();
-    const found = this.state.members.find((m) => m.upn === upn);
-    if (!found) throw new Error(`Unknown member: ${upn}`);
-    this.state.currentUser = { ...found };
-    this._write();
+    this._mutate((state) => {
+      const found = state.members.find((m) => m.upn === upn);
+      if (!found) throw new Error(`Unknown member: ${upn}`);
+      state.currentUser = { ...found };
+    });
   }
 
   async addMember({ upn, name }) {
-    this._ensure();
-    const cleanUpn = String(upn ?? '').trim().toLowerCase();
-    const cleanName = String(name ?? '').trim();
-    if (!cleanUpn || !cleanName) throw new Error('Member needs a UPN and a name');
-    if (this.state.members.some((m) => m.upn.toLowerCase() === cleanUpn)) {
-      throw new Error('Member already exists');
-    }
-    const member = { upn: cleanUpn, name: cleanName };
-    this.state.members.push(member);
-    this._write();
-    return { ...member };
+    const member = this._mutate((state) => {
+      const cleanUpn = String(upn ?? '').trim().toLowerCase();
+      const cleanName = String(name ?? '').trim();
+      if (!cleanUpn || !cleanName) throw new Error('Member needs a UPN and a name');
+      if (state.members.some((m) => m.upn.toLowerCase() === cleanUpn)) {
+        throw new Error('Member already exists');
+      }
+      const added = { upn: cleanUpn, name: cleanName };
+      state.members.push(added);
+      return { ...added };
+    });
+    return member;
   }
 
   async renameMember(upn, name) {
-    this._ensure();
-    const member = this.state.members.find((m) => m.upn === upn);
-    if (!member) throw new Error(`Unknown member: ${upn}`);
-    member.name = String(name).trim() || member.name;
-    for (const entry of this.state.entries) {
-      if (entry.memberUpn === upn) entry.memberName = member.name;
-    }
-    this._write();
-    return { ...member };
+    return this._mutate((state) => {
+      const member = state.members.find((m) => m.upn === upn);
+      if (!member) throw new Error(`Unknown member: ${upn}`);
+      member.name = String(name).trim() || member.name;
+      for (const entry of state.entries) {
+        if (entry.memberUpn === upn) entry.memberName = member.name;
+      }
+      return { ...member };
+    });
   }
 
   async removeMember(upn) {
-    this._ensure();
-    this.state.members = this.state.members.filter((m) => m.upn !== upn);
-    this.state.entries = this.state.entries.filter((e) => e.memberUpn !== upn);
-    if (this.state.currentUser.upn === upn) {
-      this.state.currentUser = { ...(this.state.members[0] ?? { upn: '', name: '' }) };
-    }
-    this._write();
+    this._mutate((state) => {
+      state.members = state.members.filter((m) => m.upn !== upn);
+      state.entries = state.entries.filter((e) => e.memberUpn !== upn);
+      if (state.currentUser.upn === upn) {
+        state.currentUser = { ...(state.members[0] ?? { upn: '', name: '' }) };
+      }
+    });
   }
 
   async getHolidayNames() {
@@ -243,14 +257,16 @@ export class LocalStorageAdapter {
   }
 
   async setHolidayNames(names) {
-    this._ensure();
-    this.state.holidayNames = { ...names };
-    this._write();
+    this._mutate((state) => {
+      state.holidayNames = { ...names };
+    });
   }
 
   async resetDemoData() {
-    this.state = createDemoState(this.today);
-    this._write();
+    this._ensure();
+    const next = createDemoState(this.today);
+    this.storage.setItem(this.key, JSON.stringify(next));
+    this.state = next;
     return this.state;
   }
 }
