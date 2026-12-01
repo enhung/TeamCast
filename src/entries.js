@@ -66,6 +66,20 @@ export function sortEntries(entries = []) {
   });
 }
 
+/** Compare the user-editable fields of two entries (etag/name ignored). */
+export function sameEntry(a, b) {
+  if (!a && !b) return true;
+  if (!a || !b) return false;
+  return (
+    String(a.memberUpn ?? '').toLowerCase() === String(b.memberUpn ?? '').toLowerCase() &&
+    a.date === b.date &&
+    a.code === b.code &&
+    (a.location ?? '') === (b.location ?? '') &&
+    (a.leaveType ?? null) === (b.leaveType ?? null) &&
+    (a.note ?? '') === (b.note ?? '')
+  );
+}
+
 /** Group entries by `YYYY-MM-DD`. */
 export function groupByDate(entries = []) {
   const map = new Map();

@@ -10,6 +10,7 @@
  */
 
 import { normalizeEntry, entryKey, sortEntries } from '../entries.js';
+import { ConflictError } from './errors.js';
 
 export const GRAPH_BASE = 'https://graph.microsoft.com/v1.0';
 export const SELECT_FIELDS = [
@@ -235,6 +236,21 @@ export class GraphAdapter {
       seen.add(upn.toLowerCase());
       members.push({ upn, name: fields.MemberName ?? upn });
     }
+
+    // A first-time user has no list items yet; make sure the signed-in user
+    // still sees their own row (and can start filling it).
+    if (!this.me) {
+      try {
+        await this.getCurrentUser();
+      } catch {
+        /* /me may be unavailable; membership still works from list/roster */
+      }
+    }
+    const me = this.me;
+    if (me?.upn && !seen.has(me.upn.toLowerCase())) {
+      seen.add(me.upn.toLowerCase());
+      members.push({ upn: me.upn, name: me.name || me.upn });
+    }
     return members;
   }
 
@@ -247,14 +263,20 @@ export class GraphAdapter {
     return sortEntries(items.map(itemToEntry).filter(Boolean));
   }
 
-  async _findItemId(memberUpn, date) {
+  async _findItem(memberUpn, date) {
     const key = entryKey(memberUpn, date).replace(/'/g, "''");
     const filter = `fields/Title eq '${key}'`;
     const items = await this._paged(
       this._itemsPath(this._itemsQuery({ filter, select: ['Title'], top: 1 })),
       { Prefer: NON_INDEXED_PREFER },
     );
-    return items[0]?.id ?? null;
+    const item = items[0];
+    if (!item) return null;
+    return { id: item.id, etag: item['@odata.etag'] ?? item.etag ?? null };
+  }
+
+  async _findItemId(memberUpn, date) {
+    return (await this._findItem(memberUpn, date))?.id ?? null;
   }
 
   /** Existing item ids in a date range, keyed by `upn|date`. */
@@ -280,15 +302,42 @@ export class GraphAdapter {
     return map;
   }
 
-  async upsertEntry(entry) {
+  async upsertEntry(entry, options = {}) {
     this._ensureReady();
     const next = normalizeEntry(entry);
-    const id = await this._findItemId(next.memberUpn, next.date);
+    const hasExpected = Object.prototype.hasOwnProperty.call(options, 'expected');
+    const expected = options.expected ?? null;
+    const existing = await this._findItem(next.memberUpn, next.date);
+
+    if (hasExpected) {
+      if (!expected && existing) {
+        throw new ConflictError('This cell was created in another session');
+      }
+      if (expected && !existing) {
+        throw new ConflictError('This cell was deleted in another session');
+      }
+      if (expected?.etag && existing?.etag && expected.etag !== existing.etag) {
+        throw new ConflictError('This cell was changed in another session');
+      }
+    }
+
     const fields = entryToFields(next);
-    if (id) {
-      await this._fetchJson(this._itemPath(id, '/fields'), { method: 'PATCH', body: fields });
-    } else {
-      await this._fetchJson(this._itemsPath(), { method: 'POST', body: { fields } });
+    try {
+      if (existing) {
+        const headers = existing.etag ? { 'If-Match': existing.etag } : {};
+        await this._fetchJson(this._itemPath(existing.id, '/fields'), {
+          method: 'PATCH',
+          body: fields,
+          headers,
+        });
+      } else {
+        await this._fetchJson(this._itemsPath(), { method: 'POST', body: { fields } });
+      }
+    } catch (error) {
+      if (error?.status === 412) {
+        throw new ConflictError('This cell was changed in another session');
+      }
+      throw error;
     }
     return { ...next };
   }
@@ -370,11 +419,36 @@ export class GraphAdapter {
     return done;
   }
 
-  async deleteEntry(memberUpn, date) {
+  async deleteEntry(memberUpn, date, options = {}) {
     this._ensureReady();
-    const id = await this._findItemId(memberUpn, date);
-    if (!id) return;
-    await this._fetchJson(this._itemPath(id), { method: 'DELETE' });
+    const hasExpected = Object.prototype.hasOwnProperty.call(options, 'expected');
+    const expected = options.expected ?? null;
+    const existing = await this._findItem(memberUpn, date);
+
+    if (hasExpected) {
+      if (!expected && existing) {
+        throw new ConflictError('This cell was created in another session');
+      }
+      if (expected && !existing) {
+        throw new ConflictError('This cell was deleted in another session');
+      }
+      if (expected?.etag && existing?.etag && expected.etag !== existing.etag) {
+        throw new ConflictError('This cell was changed in another session');
+      }
+    }
+
+    if (!existing) return;
+    try {
+      await this._fetchJson(this._itemPath(existing.id), {
+        method: 'DELETE',
+        headers: existing.etag ? { 'If-Match': existing.etag } : {},
+      });
+    } catch (error) {
+      if (error?.status === 412) {
+        throw new ConflictError('This cell was changed in another session');
+      }
+      throw error;
+    }
   }
 }
 
@@ -406,7 +480,9 @@ export function itemToEntry(item) {
   };
   if (!entry.memberUpn || !entry.date || !entry.code) return null;
   try {
-    return normalizeEntry(entry);
+    const normalized = normalizeEntry(entry);
+    normalized.etag = item?.['@odata.etag'] ?? item?.etag ?? null;
+    return normalized;
   } catch {
     return null;
   }

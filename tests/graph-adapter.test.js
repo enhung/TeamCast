@@ -8,6 +8,7 @@ import {
   entryToFields,
   itemToEntry,
 } from '../src/adapters/graph-adapter.js';
+import { ConflictError } from '../src/adapters/errors.js';
 
 function json(data, { status = 200, headers = {} } = {}) {
   return {
@@ -219,6 +220,103 @@ test('upsertEntry updates an existing item with PATCH', async () => {
   const patch = calls.find((c) => c.method === 'PATCH');
   assert.ok(patch.url.endsWith('/items/7/fields'));
   assert.equal(patch.body.Code, 'H');
+});
+
+test('listEntries exposes @odata.etag for concurrency checks', async () => {
+  const { adapter } = await initialized(() =>
+    json({
+      value: [
+        {
+          id: '1',
+          '@odata.etag': 'W/"1"',
+          fields: {
+            Title: 'a@x.com|2026-12-01',
+            MemberUPN: 'a@x.com',
+            Date: '2026-12-01',
+            Code: 'H',
+          },
+        },
+      ],
+    }),
+  );
+  const [entry] = await adapter.listEntries('2026-12-01', '2026-12-01');
+  assert.equal(entry.etag, 'W/"1"');
+});
+
+test('upsertEntry uses If-Match and rejects a stale etag before PATCH', async () => {
+  const etag = 'W/"old"';
+  const { adapter, calls } = await initialized((call) => {
+    if (decode(call.url).includes('fields/Title eq')) {
+      return json({
+        value: [
+          {
+            id: '7',
+            '@odata.etag': etag,
+            fields: { Title: 'a@x.com|2026-12-01' },
+          },
+        ],
+      });
+    }
+    if (call.method === 'PATCH') return json({ id: '7' });
+    throw new Error('unexpected');
+  });
+  const entry = {
+    memberUpn: 'a@x.com',
+    memberName: 'A',
+    date: '2026-12-01',
+    code: 'H',
+  };
+
+  await assert.rejects(
+    () => adapter.upsertEntry(entry, { expected: { ...entry, etag: 'W/"stale"' } }),
+    ConflictError,
+  );
+  assert.equal(calls.some((c) => c.method === 'PATCH'), false);
+
+  await adapter.upsertEntry(entry, { expected: { ...entry, etag } });
+  const patch = calls.find((c) => c.method === 'PATCH');
+  assert.equal(patch.headers['If-Match'], etag);
+});
+
+test('a 412 from PATCH surfaces as ConflictError', async () => {
+  const { adapter } = await initialized((call) => {
+    if (decode(call.url).includes('fields/Title eq')) {
+      return json({
+        value: [
+          {
+            id: '7',
+            '@odata.etag': 'W/"old"',
+            fields: { Title: 'a@x.com|2026-12-01' },
+          },
+        ],
+      });
+    }
+    if (call.method === 'PATCH') {
+      return json({ error: { message: 'precondition failed' } }, { status: 412 });
+    }
+    throw new Error('unexpected');
+  });
+
+  await assert.rejects(
+    () =>
+      adapter.upsertEntry(
+        { memberUpn: 'a@x.com', memberName: 'A', date: '2026-12-01', code: 'H' },
+        { expected: { etag: 'W/"old"' } },
+      ),
+    ConflictError,
+  );
+});
+
+test('a first-time user with no entries still appears in listMembers', async () => {
+  const { adapter } = await initialized((call) => {
+    if (call.url.includes('/me?')) {
+      return json({ userPrincipalName: 'new@x.com', displayName: 'New Person' });
+    }
+    return json({ value: [] });
+  });
+  adapter.roster = [];
+  const members = await adapter.listMembers();
+  assert.deepEqual(members, [{ upn: 'new@x.com', name: 'New Person' }]);
 });
 
 test('deleteEntry finds the item and deletes it, no-op when absent', async () => {

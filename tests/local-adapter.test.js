@@ -8,6 +8,7 @@ import {
   memoryStorage,
 } from '../src/adapters/local-adapter.js';
 import { planTeamHoliday, runTeamChange } from '../src/team-actions.js';
+import { ConflictError } from '../src/adapters/errors.js';
 
 const TODAY = new Date(2026, 10, 30); // Monday 2026-11-30
 
@@ -294,6 +295,71 @@ test('a failed delete keeps the entry', async () => {
   });
   const rows = await adapter.listEntries('2027-04-01', '2027-04-01');
   assert.equal(rows.length, 1);
+});
+
+test('concurrent tabs: a stale write is rejected and other cells are merged', async () => {
+  const storage = memoryStorage();
+  const tabA = new LocalStorageAdapter({ storage, today: TODAY });
+  const tabB = new LocalStorageAdapter({ storage, today: TODAY });
+  await tabA.init();
+  await tabB.init();
+  const upn = DEMO_MEMBERS[0].upn;
+  const date = '2027-06-01';
+  const otherDate = '2027-06-02';
+
+  await tabA.upsertEntry(
+    { memberUpn: upn, memberName: DEMO_MEMBERS[0].name, date, code: 'H' },
+    { expected: null },
+  );
+
+  // Tab B still has the pre-tab-A snapshot (blank cell).
+  await assert.rejects(
+    () =>
+      tabB.upsertEntry(
+        { memberUpn: upn, memberName: DEMO_MEMBERS[0].name, date, code: 'O' },
+        { expected: null },
+      ),
+    (error) => error instanceof ConflictError,
+  );
+
+  const afterConflict = await tabB.listEntries(date, date);
+  assert.equal(afterConflict.find((entry) => entry.memberUpn === upn).code, 'H');
+
+  // A different cell from the stale tab must still be written, not overwrite H.
+  await tabB.upsertEntry(
+    { memberUpn: upn, memberName: DEMO_MEMBERS[0].name, date: otherDate, code: 'O' },
+    { expected: null },
+  );
+  const rows = await tabA.listEntries(date, otherDate);
+  assert.equal(rows.find((entry) => entry.date === date).code, 'H');
+  assert.equal(rows.find((entry) => entry.date === otherDate).code, 'O');
+});
+
+test('concurrent delete: a stale delete is rejected', async () => {
+  const storage = memoryStorage();
+  const tabA = new LocalStorageAdapter({ storage, today: TODAY });
+  const tabB = new LocalStorageAdapter({ storage, today: TODAY });
+  await tabA.init();
+  await tabB.init();
+  const upn = DEMO_MEMBERS[0].upn;
+  const date = '2027-06-03';
+
+  await tabA.upsertEntry({
+    memberUpn: upn,
+    memberName: DEMO_MEMBERS[0].name,
+    date,
+    code: 'O',
+  });
+  await assert.rejects(
+    () => tabB.deleteEntry(upn, date, { expected: null }),
+    (error) => error instanceof ConflictError,
+  );
+  const rows = await tabB.listEntries(date, date);
+  assert.equal(rows.length, 1);
+
+  const current = rows[0];
+  await tabB.deleteEntry(upn, date, { expected: current });
+  assert.deepEqual(await tabA.listEntries(date, date), []);
 });
 
 test('a failed team holiday leaves no unsaved N cells on screen or in storage', async () => {
