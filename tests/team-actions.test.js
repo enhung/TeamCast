@@ -97,6 +97,18 @@ test('planTeamHoliday with overwrite replaces B and P too', () => {
   assert.deepEqual(plan.holidayNames, {});
 });
 
+test('planTeamHoliday preserves the original etag on changed cells', () => {
+  const date = '2026-12-05';
+  const plan = planTeamHoliday({
+    entries: [{ ...entry('a@x.com', date, 'O'), etag: 'W/"7"' }],
+    holidayNames: {},
+    members: members.slice(0, 1),
+    date,
+  });
+  assert.equal(plan.upserts.length, 1);
+  assert.equal(plan.upserts[0].etag, 'W/"7"');
+});
+
 test('planRemoveTeamHoliday deletes N cells and the name', () => {
   const date = '2026-12-03';
   const entries = [
