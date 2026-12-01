@@ -4,7 +4,7 @@
  *
  * Security notes:
  *  - binds to 127.0.0.1 only and rejects non-loopback peers
- *  - decodes the request path repeatedly (rejecting invalid escapes with 400),
+ *  - decodes the request path repeatedly (invalid escapes return 403),
  *    rejects NUL/backslashes, and refuses any `..` segment
  *  - resolves the final path (including symlinks) and requires it to stay
  *    inside the public root
