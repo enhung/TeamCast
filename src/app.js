@@ -15,7 +15,8 @@ import {
   toISODate,
   todayISO,
 } from './dates.js';
-import { entryKey } from './entries.js';
+import { entryKey, sameEntry } from './entries.js';
+import { ConflictError } from './adapters/errors.js';
 import {
   indexPresetNames,
   parsePreset,
@@ -33,7 +34,7 @@ import { csvFileName, buildLongCsv, buildMatrixCsv } from './csv.js';
 import { applyI18n, setLang, t } from './i18n.js';
 import { createAdapter, isM365Config } from './adapters/factory.js';
 import { createMsalAuth } from './adapters/auth-msal.js';
-import { LocalStorageAdapter } from './adapters/local-adapter.js';
+import { LocalStorageAdapter, STORAGE_KEY } from './adapters/local-adapter.js';
 import { renderGrid, renderWeeklyStats } from './ui/grid.js';
 import { openCellEditor } from './ui/editor.js';
 import { openBulk, openExport, openHoliday, openSettings } from './ui/dialogs.js';
@@ -60,6 +61,7 @@ const state = {
   hidden: new Set(),
   onlyUnfilled: false,
   hideFilled: false,
+  saveErrors: new Map(),
   lang: 'zh-TW',
   role: 'member',
 };
@@ -223,6 +225,21 @@ async function saveEntry(partial) {
     toast(t('editor.noPermission'), 'error');
     return false;
   }
+  let current;
+  try {
+    current = await latestEntry(partial.memberUpn, partial.date);
+  } catch (error) {
+    toast(t('toast.loadFailed', { msg: error.message }), 'error');
+    return false;
+  }
+  if (
+    Object.prototype.hasOwnProperty.call(partial, 'base') &&
+    !sameEntry(current, partial.base)
+  ) {
+    await handleConflict();
+    return false;
+  }
+
   const entry = {
     memberUpn: partial.memberUpn,
     memberName: partial.memberName || nameOf(partial.memberUpn),
@@ -236,9 +253,15 @@ async function saveEntry(partial) {
   putLocal(entry);
   renderBoard();
   try {
-    await state.adapter.upsertEntry(entry);
+    await state.adapter.upsertEntry(entry, { expected: current });
+    state.saveErrors.delete(entryKey(entry.memberUpn, entry.date));
+    renderBoard();
     return true;
   } catch (error) {
+    if (isConflict(error)) {
+      await handleConflict();
+      return false;
+    }
     if (previous) putLocal(previous);
     else removeLocal(entry.memberUpn, entry.date);
     renderBoard();
@@ -247,30 +270,77 @@ async function saveEntry(partial) {
   }
 }
 
-async function clearEntry(upn, date) {
+async function clearEntry(upn, date, options = {}) {
   if (!canEdit(upn)) {
     toast(t('editor.noPermission'), 'error');
     return false;
   }
+  let current;
+  try {
+    current = await latestEntry(upn, date);
+  } catch (error) {
+    toast(t('toast.loadFailed', { msg: error.message }), 'error');
+    return false;
+  }
+  if (
+    Object.prototype.hasOwnProperty.call(options, 'base') &&
+    !sameEntry(current, options.base)
+  ) {
+    await handleConflict();
+    return false;
+  }
+  if (!current) return true;
+
   const previous = entrySnapshot(upn, date);
-  if (!previous) return true;
   removeLocal(upn, date);
   renderBoard();
   try {
-    await state.adapter.deleteEntry(upn, date);
+    await state.adapter.deleteEntry(upn, date, { expected: current });
+    state.saveErrors.delete(entryKey(upn, date));
+    renderBoard();
     toast(t('toast.cleared'));
     return true;
   } catch (error) {
-    putLocal(previous);
+    if (isConflict(error)) {
+      await handleConflict();
+      return false;
+    }
+    if (previous) putLocal(previous);
     renderBoard();
     toast(t('toast.clearFailed', { msg: error.message }), 'error');
     return false;
   }
 }
 
+async function latestEntry(upn, date) {
+  const rows = await state.adapter.listEntries(date, date);
+  const key = entryKey(upn, date);
+  return rows.find((entry) => entryKey(entry.memberUpn, entry.date) === key) ?? null;
+}
+
+function isConflict(error) {
+  return error instanceof ConflictError || error?.name === 'ConflictError';
+}
+
+/** Tell the user and reload the authoritative data instead of overwriting. */
+async function handleConflict() {
+  toast(t('toast.conflict'), 'error');
+  try {
+    state.members = await state.adapter.listMembers();
+    state.me = await state.adapter.getCurrentUser();
+    state.role = state.adapter.role ?? state.role;
+    state.holidayNames = await loadHolidayNames();
+    await refreshEntries();
+  } catch {
+    /* keep whatever is still readable; the toast already told the user */
+  }
+  render();
+}
+
 async function quickApply(upn, date, code) {
-  if (!code) return clearEntry(upn, date);
   const existing = findEntry(upn, date);
+  const base = existing ? { ...existing } : null;
+  if (!code) return clearEntry(upn, date, { base });
   const same = existing?.code === code;
   return saveEntry({
     memberUpn: upn,
@@ -280,6 +350,7 @@ async function quickApply(upn, date, code) {
     location: same ? existing.location : '',
     leaveType: same ? existing.leaveType : null,
     note: existing?.note ?? '',
+    base,
   });
 }
 
@@ -325,19 +396,49 @@ async function bulkFill({
     toast(t('bulk.nothing'));
     return;
   }
-  const previous = targets.map((entry) => entrySnapshot(entry.memberUpn, entry.date));
+  state.saveErrors = new Map();
   targets.forEach(putLocal);
   renderBoard();
   try {
     await state.adapter.upsertEntries(targets);
     toast(t('bulk.applied', { n: targets.length }));
   } catch (error) {
-    targets.forEach((entry, i) => {
-      if (previous[i]) putLocal(previous[i]);
-      else removeLocal(entry.memberUpn, entry.date);
+    let server = [];
+    try {
+      server = await state.adapter.listEntries(dates[0], dates.at(-1));
+    } catch {
+      /* no way to inspect: treat every target as failed */
+    }
+    const serverMap = new Map(
+      server.map((entry) => [entryKey(entry.memberUpn, entry.date), entry]),
+    );
+    let failed = 0;
+    targets.forEach((target, index) => {
+      const key = entryKey(target.memberUpn, target.date);
+      const stored = serverMap.get(key);
+      if (stored && sameEntry(stored, target)) {
+        state.saveErrors.delete(key);
+        return;
+      }
+      failed += 1;
+      if (stored) putLocal(stored);
+      else removeLocal(target.memberUpn, target.date);
+      state.saveErrors.set(key, {
+        memberUpn: target.memberUpn,
+        memberName: target.memberName || nameOf(target.memberUpn),
+        date: target.date,
+        message: error.message,
+      });
     });
     renderBoard();
-    toast(t('toast.saveFailed', { msg: error.message }), 'error');
+    if (failed) {
+      toast(
+        t('saveErrors.summary', { ok: targets.length - failed, failed }),
+        'error',
+      );
+    } else {
+      toast(t('bulk.applied', { n: targets.length }));
+    }
   }
 }
 
@@ -360,6 +461,7 @@ async function setTeamHoliday({ date, name, overwrite = false }) {
         overwrite,
       }),
     commit: applyTeamState,
+    getCurrent: currentTeamState,
     resync: resyncTeamState,
   });
   await persistHolidayNames();
@@ -390,6 +492,7 @@ async function unsetTeamHoliday(date) {
         date,
       }),
     commit: applyTeamState,
+    getCurrent: currentTeamState,
     resync: resyncTeamState,
   });
   await persistHolidayNames();
@@ -427,6 +530,7 @@ async function applyPreset({ year, onlyRange = false, overwrite = false }) {
         overwrite,
       }),
     commit: applyTeamState,
+    getCurrent: currentTeamState,
     resync: resyncTeamState,
   });
   await persistHolidayNames();
@@ -435,6 +539,10 @@ async function applyPreset({ year, onlyRange = false, overwrite = false }) {
   } else {
     toast(t('toast.saveFailed', { msg: result.error.message }), 'error');
   }
+}
+
+function currentTeamState() {
+  return { entries: state.entries, holidayNames: state.holidayNames };
 }
 
 function applyTeamState(next) {
@@ -451,9 +559,19 @@ async function resyncTeamState({ planned }) {
   const dates = [...new Set(planned.dates ?? [])].sort();
   if (!dates.length) return null;
   const server = await state.adapter.listEntries(dates[0], dates.at(-1));
-  const affected = new Set(dates);
-  const outside = state.entries.filter((entry) => !affected.has(entry.date));
-  const entries = [...outside, ...server.filter((entry) => affected.has(entry.date))];
+  const touched = new Set();
+  for (const entry of planned.upserts ?? []) {
+    touched.add(entryKey(entry.memberUpn, entry.date));
+  }
+  for (const entry of planned.deletes ?? []) {
+    touched.add(entryKey(entry.memberUpn, entry.date));
+  }
+  const entries = state.entries.filter(
+    (entry) => !touched.has(entryKey(entry.memberUpn, entry.date)),
+  );
+  for (const entry of server) {
+    if (touched.has(entryKey(entry.memberUpn, entry.date))) entries.push(entry);
+  }
   const holidayNames = { ...state.holidayNames };
   for (const date of dates) {
     const hasN = server.some((entry) => entry.date === date && entry.code === 'N');
@@ -635,6 +753,7 @@ function renderBoard() {
     canEdit,
     canManage: isManager(),
     onlyUnfilled: state.onlyUnfilled,
+    saveErrors: state.saveErrors,
     today: todayISO(),
     holidayNames: state.effectiveNames,
     lang: state.lang,
@@ -673,6 +792,50 @@ function renderBoard() {
     const note = document.getElementById('hidden-rows');
     note.hidden = true;
   }
+  renderSaveErrors();
+}
+
+function renderSaveErrors() {
+  const host = document.getElementById('save-errors');
+  if (!host) return;
+  const errors = [...state.saveErrors.values()].sort((a, b) => {
+    if (a.date !== b.date) return a.date < b.date ? -1 : 1;
+    return String(a.memberName).localeCompare(String(b.memberName));
+  });
+  if (!errors.length) {
+    host.hidden = true;
+    host.replaceChildren();
+    return;
+  }
+  host.hidden = false;
+  host.replaceChildren();
+
+  const head = document.createElement('div');
+  head.className = 'save-errors-head';
+  const title = document.createElement('strong');
+  title.textContent = t('saveErrors.title', { n: errors.length });
+  const clear = document.createElement('button');
+  clear.type = 'button';
+  clear.className = 'link-btn';
+  clear.textContent = t('saveErrors.clear');
+  clear.addEventListener('click', () => {
+    state.saveErrors = new Map();
+    renderBoard();
+  });
+  head.append(title, clear);
+
+  const list = document.createElement('ul');
+  list.className = 'save-errors-list';
+  for (const error of errors) {
+    const item = document.createElement('li');
+    item.textContent = t('saveErrors.item', {
+      name: error.memberName || error.memberUpn,
+      date: error.date,
+      message: error.message,
+    });
+    list.append(item);
+  }
+  host.append(head, list);
 }
 
 function effectiveHolidayNames() {
@@ -770,6 +933,21 @@ async function loadPreset() {
 }
 
 function bindEvents() {
+  globalThis.addEventListener('storage', async (event) => {
+    if (state.mode !== 'demo') return;
+    if (event.key && event.key !== STORAGE_KEY) return;
+    try {
+      state.members = await state.adapter.listMembers();
+      state.me = await state.adapter.getCurrentUser();
+      state.role = state.adapter.role ?? state.role;
+      state.holidayNames = await loadHolidayNames();
+      await refreshEntries();
+      render();
+    } catch {
+      /* another tab may be mid-write; the next event or action will sync */
+    }
+  });
+
   document.getElementById('btn-prev').addEventListener('click', () => shiftWeek(-1));
   document.getElementById('btn-next').addEventListener('click', () => shiftWeek(1));
   document.getElementById('btn-this-week').addEventListener('click', async () => {

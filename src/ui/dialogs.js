@@ -45,6 +45,8 @@ export function openBulk(ctx, { upn, from, to } = {}) {
     const me = ctx.me();
     memberSelect.replaceChildren(option(me.upn, me.name || me.upn, true));
     memberSelect.disabled = true;
+  } else {
+    memberSelect.disabled = false;
   }
 
   const rangeStart = ctx.rangeStart();

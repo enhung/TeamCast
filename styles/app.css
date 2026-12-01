@@ -806,6 +806,52 @@ main {
   opacity: 0.75;
 }
 
+.cell.is-save-error {
+  box-shadow: inset 0 0 0 2px #dc2626;
+}
+
+.error-dot {
+  position: absolute;
+  bottom: 2px;
+  right: 3px;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 12px;
+  height: 12px;
+  border-radius: 50%;
+  background: #dc2626;
+  color: #fff;
+  font-size: 0.55rem;
+  font-weight: 900;
+  line-height: 1;
+}
+
+.save-errors {
+  margin: 10px 6px 4px;
+  padding: 10px 12px;
+  border: 1px solid #fca5a5;
+  border-radius: 10px;
+  background: #fff1f2;
+  color: #7f1d1d;
+  font-size: 0.82rem;
+}
+
+.save-errors-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+  margin-bottom: 4px;
+}
+
+.save-errors-list {
+  margin: 0;
+  padding-left: 18px;
+  max-height: 160px;
+  overflow: auto;
+}
+
 .code-O {
   background: var(--o-bg);
   color: var(--o-ink);

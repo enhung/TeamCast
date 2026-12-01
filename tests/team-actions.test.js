@@ -248,6 +248,68 @@ test('runTeamChange restores deleted holiday cells when delete fails', async () 
   assert.deepEqual(rec.calls[2].holidayNames, { '2026-12-02': '假日' });
 });
 
+test('rollback only touches planned keys and keeps concurrent successful edits', async () => {
+  let screen = {
+    entries: [
+      entry('a@x.com', '2026-12-01', 'O'),
+      entry('b@x.com', '2026-12-01', 'O'),
+    ],
+    holidayNames: { '2026-12-01': '既有假日' },
+  };
+  let release;
+  const gate = new Promise((resolve) => {
+    release = resolve;
+  });
+  const adapter = {
+    async upsertEntries() {
+      await gate;
+      throw new Error('write failed');
+    },
+    async deleteEntry() {},
+  };
+
+  const pending = runTeamChange({
+    adapter,
+    entries: screen.entries,
+    holidayNames: screen.holidayNames,
+    plan: (state) =>
+      planTeamHoliday({
+        ...state,
+        members,
+        date: '2026-12-02',
+        name: '新假日',
+      }),
+    commit: (next) => {
+      screen = {
+        entries: next.entries.map((item) => ({ ...item })),
+        holidayNames: { ...next.holidayNames },
+      };
+    },
+    getCurrent: () => screen,
+  });
+
+  // Another cell was saved successfully while the holiday write was in flight.
+  screen.entries.push(entry('c@x.com', '2026-12-03', 'H', { note: 'concurrent' }));
+  screen.holidayNames['2026-12-03'] = '另一天';
+  release();
+  const result = await pending;
+
+  assert.equal(result.ok, false);
+  assert.ok(
+    screen.entries.some(
+      (item) =>
+        item.memberUpn === 'c@x.com' &&
+        item.date === '2026-12-03' &&
+        item.code === 'H' &&
+        item.note === 'concurrent',
+    ),
+  );
+  assert.equal(screen.entries.some((item) => item.date === '2026-12-02'), false);
+  assert.equal(screen.holidayNames['2026-12-01'], '既有假日');
+  assert.equal(screen.holidayNames['2026-12-03'], '另一天');
+  assert.equal(screen.holidayNames['2026-12-02'], undefined);
+});
+
 test('runTeamChange keeps the old state when the plan itself throws', async () => {
   const rec = recorder();
   const before = { entries: [], holidayNames: {} };

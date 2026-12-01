@@ -114,6 +114,7 @@
 
       <section class="card grid-card" aria-label="出勤預報">
         <div id="grid" class="grid-scroll"></div>
+        <div id="save-errors" class="save-errors" hidden></div>
         <p id="hidden-rows" class="muted small hidden-note" hidden></p>
       </section>
 
@@ -150,7 +151,7 @@
             <h2 id="cell-title"></h2>
             <p id="cell-sub" class="muted small"></p>
           </div>
-          <button type="submit" value="cancel" class="icon-btn" data-i18n-aria-label="action.close" aria-label="關閉">×</button>
+          <button type="button" class="icon-btn" data-close data-i18n-aria-label="action.close" aria-label="關閉">×</button>
         </header>
         <div class="field">
           <span class="field-label" data-i18n="editor.codeLabel">狀態</span>
@@ -169,7 +170,7 @@
           <input id="cell-note" class="input" type="text" maxlength="200" autocomplete="off" data-i18n-placeholder="editor.notePlaceholder" />
         </div>
         <footer class="sheet-foot">
-          <button type="submit" value="cancel" class="btn" data-i18n="action.cancel">取消</button>
+          <button type="button" class="btn" data-close data-i18n="action.cancel">取消</button>
           <button type="submit" value="save" class="btn btn-primary" data-i18n="action.save">儲存</button>
         </footer>
       </form>
