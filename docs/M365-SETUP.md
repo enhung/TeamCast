@@ -17,7 +17,7 @@ one-time setup. It takes about 15 minutes.
    (single tenant) unless you need guests from other tenants.
 3. **Redirect URI**: platform **Single-page application (SPA)**, URI:
    - Production: `https://<org>.github.io/TeamCast/`
-   - Local dev: `http://localhost:4173/`
+   - Local dev: `http://127.0.0.1:4173/`（dev server 只綁 loopback）
    - If you serve the app at another path, add that exact URL (including the trailing slash).
 4. **Do not** create a client secret or certificate. SPA + PKCE does not need one.
 5. Copy the **Application (client) ID** and **Directory (tenant) ID** — they go into `config.js`.
@@ -148,6 +148,9 @@ window.TEAMCAST_CONFIG = {
 - `managers` is a list of UPNs/emails; matching is case-insensitive.
 - `roster` is optional. It fixes the display order and lets people who have not filled
   anything yet appear in the grid. Members seen in list entries are added automatically.
+- The signed-in user is always included, even with zero entries (first login), so a new
+  member can immediately fill their own row. Add other first-time members to `roster`
+  until their first entry exists.
 - `config.js` is public. **Never** add a secret, password, token or private key.
   `config.local.js` is git-ignored for local experiments.
 
@@ -158,7 +161,7 @@ repository variables — it contains no secrets).
 
 ## 5. Verify
 
-1. Open the Pages URL (or `npm start` → <http://localhost:4173/>).
+1. Open the Pages URL (or `npm start` → <http://127.0.0.1:4173/>).
 2. Click **登入 / Sign in** → sign in with a company account.
 3. The first load creates no items; fill a cell. Check the SharePoint list: one item with
    `Title = upn|date` appears.

@@ -27,6 +27,7 @@ export function openCellEditor(ctx, upn, date) {
   const member = ctx.memberByUpn(upn);
   const day = parseISODate(date);
   const entry = ctx.getEntry(upn, date);
+  const base = entry ? { ...entry } : null;
 
   title.textContent = t('editor.title', {
     name: member?.name ?? upn,
@@ -74,18 +75,20 @@ export function openCellEditor(ctx, upn, date) {
 
   if (!bound) {
     bound = true;
+    for (const button of dialog.querySelectorAll('[data-close]')) {
+      button.addEventListener('click', () => dialog.close());
+    }
     form.addEventListener('submit', (event) => {
       event.preventDefault();
-      const action = event.submitter?.value ?? 'cancel';
       const session = dialog.__teamcast;
       if (!session) return;
       dialog.close();
-      if (action !== 'save') return;
-      const { ctx: savedCtx, upn: savedUpn, date: savedDate, picker: savedPicker } = session;
+      const { ctx: savedCtx, upn: savedUpn, date: savedDate, picker: savedPicker, base: savedBase } =
+        session;
       const code = savedPicker.getSelected();
       const memberNow = savedCtx.memberByUpn(savedUpn);
       if (!code) {
-        savedCtx.clearEntry(savedUpn, savedDate);
+        savedCtx.clearEntry(savedUpn, savedDate, { base: savedBase });
         return;
       }
       savedCtx.saveEntry({
@@ -96,11 +99,12 @@ export function openCellEditor(ctx, upn, date) {
         location: document.getElementById('cell-location').value.trim(),
         leaveType: document.getElementById('cell-leave').value || null,
         note: document.getElementById('cell-note').value.trim(),
+        base: savedBase,
       });
     });
   }
 
-  dialog.__teamcast = { ctx, upn, date, picker };
+  dialog.__teamcast = { ctx, upn, date, picker, base };
   dialog.showModal();
   requestAnimationFrame(() => {
     const selected = pickerHost.querySelector('.chip.is-selected');

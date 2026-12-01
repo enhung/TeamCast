@@ -30,6 +30,7 @@ export function renderGrid(container, ctx) {
     canEdit,
     canManage,
     onlyUnfilled,
+    saveErrors,
     today,
     holidayNames,
     lang,
@@ -155,6 +156,12 @@ export function renderGrid(container, ctx) {
           ? `${formatCode(entry, { lang })} · ${label}${entry.note ? `\n${entry.note}` : ''}`
           : t('code.blank');
         if (!editable) button.title += ` — ${t('editor.readonly')}`;
+
+        const failure = saveErrors?.get(entryKey(member.upn, date));
+        if (failure) {
+          button.classList.add('is-save-error');
+          button.title += ` — ${failure.message}`;
+        }
         if (entry?.note) button.classList.add('has-note');
 
         if (entry) {
@@ -169,6 +176,11 @@ export function renderGrid(container, ctx) {
             dot.setAttribute('aria-hidden', 'true');
             button.append(dot);
           }
+        }
+        if (failure) {
+          const mark = el('span', 'error-dot', '!');
+          mark.setAttribute('aria-hidden', 'true');
+          button.append(mark);
         }
 
         td.append(button);

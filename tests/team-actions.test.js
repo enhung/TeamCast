@@ -97,6 +97,18 @@ test('planTeamHoliday with overwrite replaces B and P too', () => {
   assert.deepEqual(plan.holidayNames, {});
 });
 
+test('planTeamHoliday preserves the original etag on changed cells', () => {
+  const date = '2026-12-05';
+  const plan = planTeamHoliday({
+    entries: [{ ...entry('a@x.com', date, 'O'), etag: 'W/"7"' }],
+    holidayNames: {},
+    members: members.slice(0, 1),
+    date,
+  });
+  assert.equal(plan.upserts.length, 1);
+  assert.equal(plan.upserts[0].etag, 'W/"7"');
+});
+
 test('planRemoveTeamHoliday deletes N cells and the name', () => {
   const date = '2026-12-03';
   const entries = [
@@ -155,8 +167,10 @@ test('runTeamChange commits optimistically and persists on success', async () =>
     commit: rec.commit,
   });
   assert.equal(result.ok, true);
-  assert.equal(rec.calls.length, 1);
+  // one optimistic commit, then one after the adapter returns (fresh etags)
+  assert.equal(rec.calls.length, 2);
   assert.equal(rec.calls[0].holidayNames['2026-12-01'], '假日');
+  assert.equal(rec.calls[1].holidayNames['2026-12-01'], '假日');
   assert.equal(adapter.upserts.length, 3);
 });
 
@@ -246,6 +260,93 @@ test('runTeamChange restores deleted holiday cells when delete fails', async () 
   assert.equal(adapter.deletes.length, 1);
   assert.equal(rec.calls[1].entries.length, 2);
   assert.deepEqual(rec.calls[2].holidayNames, { '2026-12-02': '假日' });
+});
+
+test('rollback only touches planned keys and keeps concurrent successful edits', async () => {
+  let screen = {
+    entries: [
+      entry('a@x.com', '2026-12-01', 'O'),
+      entry('b@x.com', '2026-12-01', 'O'),
+    ],
+    holidayNames: { '2026-12-01': '既有假日' },
+  };
+  let release;
+  const gate = new Promise((resolve) => {
+    release = resolve;
+  });
+  const adapter = {
+    async upsertEntries() {
+      await gate;
+      throw new Error('write failed');
+    },
+    async deleteEntry() {},
+  };
+
+  const pending = runTeamChange({
+    adapter,
+    entries: screen.entries,
+    holidayNames: screen.holidayNames,
+    plan: (state) =>
+      planTeamHoliday({
+        ...state,
+        members,
+        date: '2026-12-02',
+        name: '新假日',
+      }),
+    commit: (next) => {
+      screen = {
+        entries: next.entries.map((item) => ({ ...item })),
+        holidayNames: { ...next.holidayNames },
+      };
+    },
+    getCurrent: () => screen,
+  });
+
+  // Another cell was saved successfully while the holiday write was in flight.
+  screen.entries.push(entry('c@x.com', '2026-12-03', 'H', { note: 'concurrent' }));
+  screen.holidayNames['2026-12-03'] = '另一天';
+  release();
+  const result = await pending;
+
+  assert.equal(result.ok, false);
+  assert.ok(
+    screen.entries.some(
+      (item) =>
+        item.memberUpn === 'c@x.com' &&
+        item.date === '2026-12-03' &&
+        item.code === 'H' &&
+        item.note === 'concurrent',
+    ),
+  );
+  assert.equal(screen.entries.some((item) => item.date === '2026-12-02'), false);
+  assert.equal(screen.holidayNames['2026-12-01'], '既有假日');
+  assert.equal(screen.holidayNames['2026-12-03'], '另一天');
+  assert.equal(screen.holidayNames['2026-12-02'], undefined);
+});
+
+test('team holiday removal passes the original etag to deleteEntry', async () => {
+  const holiday = {
+    ...entry('a@x.com', '2026-12-02', 'N'),
+    etag: 'W/"1"',
+  };
+  let seen;
+  const adapter = {
+    async upsertEntries() {},
+    async deleteEntry(memberUpn, date, options) {
+      seen = { memberUpn, date, options };
+    },
+  };
+  const result = await runTeamChange({
+    adapter,
+    entries: [holiday],
+    holidayNames: { '2026-12-02': '假日' },
+    plan: (state) =>
+      planRemoveTeamHoliday({ ...state, members, date: '2026-12-02' }),
+    commit: () => {},
+  });
+  assert.equal(result.ok, true);
+  assert.equal(seen.memberUpn, 'a@x.com');
+  assert.equal(seen.options.expected.etag, 'W/"1"');
 });
 
 test('runTeamChange keeps the old state when the plan itself throws', async () => {

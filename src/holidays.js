@@ -52,6 +52,7 @@ export function applyTeamHoliday(entries, { date, members, overwrite = false, no
       leaveType: null,
       note: note || existing?.note || '',
     };
+    if (existing?.etag) next.etag = existing.etag;
     const index = out.findIndex((entry) => entryKey(entry.memberUpn, entry.date) === key);
     if (index >= 0) out[index] = next;
     else out.push(next);

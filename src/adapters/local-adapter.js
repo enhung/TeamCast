@@ -6,8 +6,9 @@
  * needs: editable roster, role switch and "act as" member.
  */
 
-import { normalizeEntry, entryKey } from '../entries.js';
+import { normalizeEntry, entryKey, sameEntry } from '../entries.js';
 import { addDays, startOfWeek, toISODate } from '../dates.js';
+import { ConflictError, BatchWriteError } from './errors.js';
 
 export const STORAGE_KEY = 'teamcast.demo.v1';
 
@@ -124,14 +125,24 @@ export class LocalStorageAdapter {
     if (!this.state) throw new Error('Adapter not initialized');
   }
 
+  /** Pick up writes made by other tabs before reading. */
+  _syncFromStorage() {
+    const stored = this._read();
+    if (stored) this.state = stored;
+  }
+
   /**
-   * Apply a mutation on a clone, persist it, and only then swap it in.
-   * A failed storage write (e.g. QuotaExceededError) leaves both `state` and
-   * storage at the last successful write.
+   * Apply a mutation on a clone of the *latest* stored state, persist it, and
+   * only then swap it in. This keeps changes made by other tabs.
+   *
+   * `guard(latest)` runs before the clone is mutated; it may throw to reject
+   * the write (e.g. an optimistic-concurrency conflict).
    */
-  _mutate(mutator) {
+  _mutate(mutator, guard) {
     this._ensure();
-    const next = JSON.parse(JSON.stringify(this.state));
+    const latest = this._read() ?? this.state;
+    if (guard) guard(latest);
+    const next = JSON.parse(JSON.stringify(latest));
     const result = mutator(next);
     this.storage.setItem(this.key, JSON.stringify(next));
     this.state = next;
@@ -140,49 +151,94 @@ export class LocalStorageAdapter {
 
   async getCurrentUser() {
     this._ensure();
+    this._syncFromStorage();
     return { ...this.state.currentUser };
   }
 
   async listMembers() {
     this._ensure();
+    this._syncFromStorage();
     return this.state.members.map((m) => ({ ...m }));
   }
 
   async listEntries(fromDate, toDate) {
     this._ensure();
+    this._syncFromStorage();
     return this.state.entries
       .filter((e) => e.date >= fromDate && e.date <= toDate)
       .map((e) => ({ ...e }));
   }
 
-  async upsertEntry(entry) {
+  async upsertEntry(entry, options = {}) {
     this._ensure();
     const next = normalizeEntry(entry);
     const key = entryKey(next.memberUpn, next.date);
-    this._mutate((state) => {
-      const index = state.entries.findIndex(
-        (e) => entryKey(e.memberUpn, e.date) === key,
-      );
-      if (index >= 0) state.entries[index] = next;
-      else state.entries.push(next);
-    });
+    const hasExpected = Object.prototype.hasOwnProperty.call(options, 'expected');
+    const expected = options.expected ?? null;
+    this._mutate(
+      (state) => {
+        const index = state.entries.findIndex(
+          (e) => entryKey(e.memberUpn, e.date) === key,
+        );
+        if (index >= 0) state.entries[index] = next;
+        else state.entries.push(next);
+      },
+      hasExpected
+        ? (state) => {
+            const current = state.entries.find(
+              (e) => entryKey(e.memberUpn, e.date) === key,
+            ) ?? null;
+            if (!sameEntry(current, expected)) {
+              throw new ConflictError('This cell was changed in another tab');
+            }
+          }
+        : undefined,
+    );
     return { ...next };
   }
 
-  async upsertEntries(entries) {
+  async upsertEntries(entries, options = {}) {
     const saved = [];
-    for (const entry of entries) saved.push(await this.upsertEntry(entry));
-    return saved;
+    const failures = [];
+    for (const entry of entries) {
+      try {
+        saved.push(await this.upsertEntry(entry));
+      } catch (error) {
+        failures.push({
+          key: entryKey(entry.memberUpn, entry.date),
+          status: error?.name === 'ConflictError' ? 409 : 507,
+          reason: error.message,
+        });
+      }
+    }
+    if (failures.length && !options.detailed) {
+      throw new BatchWriteError(`${failures.length} entries failed`, { saved, failures });
+    }
+    return options.detailed ? { saved, failures } : saved;
   }
 
-  async deleteEntry(memberUpn, date) {
+  async deleteEntry(memberUpn, date, options = {}) {
     this._ensure();
     const key = entryKey(memberUpn, date);
-    this._mutate((state) => {
-      state.entries = state.entries.filter(
-        (e) => entryKey(e.memberUpn, e.date) !== key,
-      );
-    });
+    const hasExpected = Object.prototype.hasOwnProperty.call(options, 'expected');
+    const expected = options.expected ?? null;
+    this._mutate(
+      (state) => {
+        state.entries = state.entries.filter(
+          (e) => entryKey(e.memberUpn, e.date) !== key,
+        );
+      },
+      hasExpected
+        ? (state) => {
+            const current = state.entries.find(
+              (e) => entryKey(e.memberUpn, e.date) === key,
+            ) ?? null;
+            if (!sameEntry(current, expected)) {
+              throw new ConflictError('This cell was changed in another tab');
+            }
+          }
+        : undefined,
+    );
   }
 
   /* ---------------- demo-only extras ---------------- */

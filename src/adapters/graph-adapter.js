@@ -10,6 +10,7 @@
  */
 
 import { normalizeEntry, entryKey, sortEntries } from '../entries.js';
+import { ConflictError, BatchWriteError } from './errors.js';
 
 export const GRAPH_BASE = 'https://graph.microsoft.com/v1.0';
 export const SELECT_FIELDS = [
@@ -34,15 +35,34 @@ export class GraphError extends Error {
   }
 }
 
-function retryAfterMs(headers) {
+function headerValue(headers, name) {
   if (!headers) return null;
-  const raw = typeof headers.get === 'function' ? headers.get('Retry-After') : headers['Retry-After'] ?? headers['retry-after'];
+  if (typeof headers.get === 'function') {
+    return headers.get(name) ?? headers.get(name.toLowerCase()) ?? null;
+  }
+  const wanted = name.toLowerCase();
+  const key = Object.keys(headers).find((candidate) => candidate.toLowerCase() === wanted);
+  return key ? headers[key] : null;
+}
+
+function retryAfterMs(headers) {
+  const raw = headerValue(headers, 'Retry-After');
   if (raw === null || raw === undefined) return null;
   const seconds = Number(raw);
   if (Number.isFinite(seconds)) return Math.max(0, seconds * 1000);
   const when = Date.parse(String(raw));
   if (Number.isFinite(when)) return Math.max(0, when - Date.now());
   return null;
+}
+
+function etagOf(value) {
+  if (!value || typeof value !== 'object') return null;
+  return (
+    value['@odata.etag'] ??
+    value.etag ??
+    value.fields?.['@odata.etag'] ??
+    null
+  );
 }
 
 export class GraphAdapter {
@@ -235,6 +255,21 @@ export class GraphAdapter {
       seen.add(upn.toLowerCase());
       members.push({ upn, name: fields.MemberName ?? upn });
     }
+
+    // A first-time user has no list items yet; make sure the signed-in user
+    // still sees their own row (and can start filling it).
+    if (!this.me) {
+      try {
+        await this.getCurrentUser();
+      } catch {
+        /* /me may be unavailable; membership still works from list/roster */
+      }
+    }
+    const me = this.me;
+    if (me?.upn && !seen.has(me.upn.toLowerCase())) {
+      seen.add(me.upn.toLowerCase());
+      members.push({ upn: me.upn, name: me.name || me.upn });
+    }
     return members;
   }
 
@@ -247,17 +282,23 @@ export class GraphAdapter {
     return sortEntries(items.map(itemToEntry).filter(Boolean));
   }
 
-  async _findItemId(memberUpn, date) {
+  async _findItem(memberUpn, date) {
     const key = entryKey(memberUpn, date).replace(/'/g, "''");
     const filter = `fields/Title eq '${key}'`;
     const items = await this._paged(
       this._itemsPath(this._itemsQuery({ filter, select: ['Title'], top: 1 })),
       { Prefer: NON_INDEXED_PREFER },
     );
-    return items[0]?.id ?? null;
+    const item = items[0];
+    if (!item) return null;
+    return { id: item.id, etag: item['@odata.etag'] ?? item.etag ?? null };
   }
 
-  /** Existing item ids in a date range, keyed by `upn|date`. */
+  async _findItemId(memberUpn, date) {
+    return (await this._findItem(memberUpn, date))?.id ?? null;
+  }
+
+  /** Existing items in a date range, keyed by `upn|date`. */
   async _existingItems(fromDate, toDate) {
     const filter = `fields/Date ge '${fromDate}' and fields/Date le '${toDate}'`;
     const items = await this._paged(
@@ -275,60 +316,195 @@ export class GraphAdapter {
         (fields.MemberUPN && fields.Date
           ? entryKey(fields.MemberUPN, String(fields.Date).slice(0, 10))
           : '');
-      if (key) map.set(key, item.id);
+      if (key) {
+        map.set(key, {
+          id: item.id,
+          etag: item['@odata.etag'] ?? item.etag ?? null,
+        });
+      }
     }
     return map;
   }
 
-  async upsertEntry(entry) {
+  async upsertEntry(entry, options = {}) {
     this._ensureReady();
     const next = normalizeEntry(entry);
-    const id = await this._findItemId(next.memberUpn, next.date);
-    const fields = entryToFields(next);
-    if (id) {
-      await this._fetchJson(this._itemPath(id, '/fields'), { method: 'PATCH', body: fields });
-    } else {
-      await this._fetchJson(this._itemsPath(), { method: 'POST', body: { fields } });
+    const hasExpected = Object.prototype.hasOwnProperty.call(options, 'expected');
+    const expected = options.expected ?? null;
+    const existing = await this._findItem(next.memberUpn, next.date);
+
+    if (hasExpected) {
+      if (!expected && existing) {
+        throw new ConflictError('This cell was created in another session');
+      }
+      if (expected && !existing) {
+        throw new ConflictError('This cell was deleted in another session');
+      }
+      if (expected?.etag && existing?.etag && expected.etag !== existing.etag) {
+        throw new ConflictError('This cell was changed in another session');
+      }
     }
-    return { ...next };
+
+    const fields = entryToFields(next);
+    let response = null;
+    try {
+      if (existing) {
+        if (!existing.etag) {
+          throw new ConflictError('Item has no etag; refusing to overwrite');
+        }
+        response = await this._fetchJson(this._itemPath(existing.id, '/fields'), {
+          method: 'PATCH',
+          body: fields,
+          headers: { 'If-Match': existing.etag },
+        });
+      } else {
+        response = await this._fetchJson(this._itemsPath(), {
+          method: 'POST',
+          body: { fields },
+        });
+      }
+    } catch (error) {
+      if (error?.status === 412) {
+        throw new ConflictError('This cell was changed in another session');
+      }
+      throw error;
+    }
+
+    let etag = etagOf(response);
+    if (!etag) {
+      try {
+        etag = (await this._findItem(next.memberUpn, next.date))?.etag ?? null;
+      } catch {
+        etag = null;
+      }
+    }
+    return { ...next, etag };
   }
 
-  async upsertEntries(entries) {
+  async upsertEntries(entries, options = {}) {
     this._ensureReady();
-    const normalized = entries.map(normalizeEntry);
+    const normalized = entries.map((entry) => {
+      const next = normalizeEntry(entry);
+      if (entry?.etag) next.etag = entry.etag;
+      return next;
+    });
     const saved = [];
+    const failures = [];
+    const detailed = Boolean(options.detailed);
+
     for (let i = 0; i < normalized.length; i += this.batchSize) {
       const chunk = normalized.slice(i, i + this.batchSize);
       const dates = chunk.map((e) => e.date).sort();
       const existing = await this._existingItems(dates[0], dates[dates.length - 1]);
 
-      const requests = chunk.map((entry, index) => {
-        const id = existing.get(entryKey(entry.memberUpn, entry.date));
+      const requests = [];
+      const planned = [];
+      chunk.forEach((entry, index) => {
+        const key = entryKey(entry.memberUpn, entry.date);
+        const found = existing.get(key);
+        const expectedEtag = entry.etag ?? null;
+
+        // A planned entry that carried an etag must still match the item on
+        // the server; otherwise this is a stale write.
+        if (found && expectedEtag && found.etag && expectedEtag !== found.etag) {
+          failures.push({
+            key,
+            status: 412,
+            reason: 'This cell was changed in another session',
+          });
+          return;
+        }
+
+        const requestId = String(index + 1);
         const fields = entryToFields(entry);
-        return id
-          ? {
-              id: String(index + 1),
-              method: 'PATCH',
-              url: `/sites/${this.siteId}/lists/${this.listId}/items/${id}/fields`,
-              headers: { 'Content-Type': 'application/json' },
-              body: fields,
-            }
-          : {
-              id: String(index + 1),
-              method: 'POST',
-              url: `/sites/${this.siteId}/lists/${this.listId}/items`,
-              headers: { 'Content-Type': 'application/json' },
-              body: { fields },
-            };
+        if (found && !found.etag) {
+          failures.push({
+            key,
+            status: 412,
+            reason: 'Item has no etag; refusing to overwrite',
+          });
+          return;
+        }
+        const headers = { 'Content-Type': 'application/json' };
+        if (found?.etag) headers['If-Match'] = found.etag;
+        requests.push(
+          found
+            ? {
+                id: requestId,
+                method: 'PATCH',
+                url: `/sites/${this.siteId}/lists/${this.listId}/items/${found.id}/fields`,
+                headers,
+                body: fields,
+              }
+            : {
+                id: requestId,
+                method: 'POST',
+                url: `/sites/${this.siteId}/lists/${this.listId}/items`,
+                headers,
+                body: { fields },
+              },
+        );
+        planned.push({ id: requestId, key, entry });
       });
 
-      await this._batch(requests);
-      saved.push(...chunk.map((entry) => ({ ...entry })));
+      if (!requests.length) continue;
+      const responses = await this._batch(requests);
+      const byId = new Map(responses.map((response) => [String(response.id), response]));
+      const chunkSaved = [];
+      for (const item of planned) {
+        const response = byId.get(item.id);
+        if (!response) {
+          failures.push({
+            key: item.key,
+            status: 0,
+            reason: 'Missing batch response',
+          });
+        } else if (response.status >= 400) {
+          failures.push({
+            key: item.key,
+            status: response.status,
+            reason:
+              response.body?.error?.message ??
+              `Batch request failed (${response.status})`,
+          });
+        } else {
+          // Start with no etag: if the response/refresh cannot provide the
+          // new one, never keep the pre-write etag (that would cause a false
+          // conflict on the next action in this session).
+          const entry = { ...item.entry, etag: null };
+          const etag = etagOf(response.body) ?? etagOf(response);
+          if (etag) entry.etag = etag;
+          chunkSaved.push(entry);
+        }
+      }
+
+      // Fields PATCH responses usually omit the item wrapper, so fetch the
+      // affected dates once to pick up the new etags before handing entries
+      // back to the UI.
+      if (chunkSaved.some((entry) => !entry.etag)) {
+        try {
+          const refreshed = await this._existingItems(dates[0], dates[dates.length - 1]);
+          for (const entry of chunkSaved) {
+            const fresh = refreshed.get(entryKey(entry.memberUpn, entry.date));
+            if (fresh?.etag) entry.etag = fresh.etag;
+          }
+        } catch {
+          /* leave etag missing; the caller can re-read the dates */
+        }
+      }
+      saved.push(...chunkSaved);
     }
-    return saved;
+
+    if (failures.length && !detailed) {
+      throw new BatchWriteError(`${failures.length} entries failed`, { saved, failures });
+    }
+    return detailed ? { saved, failures } : saved;
   }
 
-  /** POST /$batch with per-response error handling and 429 retry. */
+  /**
+   * POST /$batch. Returns every response (including 4xx) so the caller can
+   * report per-entry failures; only 429 is retried.
+   */
   async _batch(requests) {
     let pending = requests;
     let attempt = 0;
@@ -339,42 +515,81 @@ export class GraphAdapter {
         body: { requests: pending },
       });
       const responses = data?.responses ?? [];
-      const byId = new Map(responses.map((r) => [String(r.id), r]));
+      const byId = new Map(responses.map((response) => [String(response.id), response]));
       const retry = [];
       let wait = null;
       for (const request of pending) {
         const response = byId.get(String(request.id));
-        if (!response) throw new GraphError(0, `Missing batch response for ${request.id}`);
+        if (!response) {
+          done.push({
+            id: request.id,
+            status: 0,
+            body: { error: { message: 'Missing batch response' } },
+          });
+          continue;
+        }
         if (response.status === 429) {
           retry.push(request);
-          const raw = Number(response.headers?.['Retry-After'] ?? 0);
+          const raw = Number(headerValue(response.headers, 'Retry-After') ?? 0);
           wait = Math.max(wait ?? 0, Number.isFinite(raw) ? raw * 1000 : 0);
           continue;
         }
-        if (response.status >= 400) {
-          throw new GraphError(
-            response.status,
-            response.body?.error?.message ?? `Batch request failed (${response.status})`,
-            response.body,
-          );
-        }
         done.push(response);
       }
+
       pending = retry;
       if (pending.length) {
         attempt += 1;
-        if (attempt > this.maxRetries) throw new GraphError(429, 'Graph batch throttled');
+        if (attempt > this.maxRetries) {
+          for (const request of pending) {
+            done.push({
+              id: request.id,
+              status: 429,
+              body: { error: { message: 'Graph batch throttled' } },
+            });
+          }
+          pending = [];
+          break;
+        }
         await this.sleep(wait ?? Math.min(1000 * 2 ** attempt, 30000));
       }
     }
     return done;
   }
 
-  async deleteEntry(memberUpn, date) {
+  async deleteEntry(memberUpn, date, options = {}) {
     this._ensureReady();
-    const id = await this._findItemId(memberUpn, date);
-    if (!id) return;
-    await this._fetchJson(this._itemPath(id), { method: 'DELETE' });
+    const hasExpected = Object.prototype.hasOwnProperty.call(options, 'expected');
+    const expected = options.expected ?? null;
+    const existing = await this._findItem(memberUpn, date);
+
+    if (hasExpected) {
+      if (!expected && existing) {
+        throw new ConflictError('This cell was created in another session');
+      }
+      if (expected && !existing) {
+        throw new ConflictError('This cell was deleted in another session');
+      }
+      if (expected?.etag && existing?.etag && expected.etag !== existing.etag) {
+        throw new ConflictError('This cell was changed in another session');
+      }
+    }
+
+    if (!existing) return;
+    if (!existing.etag) {
+      throw new ConflictError('Item has no etag; refusing to delete');
+    }
+    try {
+      await this._fetchJson(this._itemPath(existing.id), {
+        method: 'DELETE',
+        headers: { 'If-Match': existing.etag },
+      });
+    } catch (error) {
+      if (error?.status === 412) {
+        throw new ConflictError('This cell was changed in another session');
+      }
+      throw error;
+    }
   }
 }
 
@@ -406,7 +621,9 @@ export function itemToEntry(item) {
   };
   if (!entry.memberUpn || !entry.date || !entry.code) return null;
   try {
-    return normalizeEntry(entry);
+    const normalized = normalizeEntry(entry);
+    normalized.etag = item?.['@odata.etag'] ?? item?.etag ?? null;
+    return normalized;
   } catch {
     return null;
   }

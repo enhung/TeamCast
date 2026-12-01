@@ -44,8 +44,11 @@ Team attendance forecast: **O** 進辦公室 · **H** 在家工作 · **B@地點
 git clone https://github.com/enhung/TeamCast.git
 cd TeamCast
 npm install
-npm start          # http://localhost:4173/
+npm start          # http://127.0.0.1:4173/ （只綁 loopback）
 ```
+
+`serve.mjs` 只監聽 `127.0.0.1`，並對非 loopback 的 `remoteAddress` 回 403。若你在遠端容器／VM
+開發，請用連接埠轉送到本機，不要改成 `0.0.0.0`。
 
 不需要 build。任何靜態伺服器都可以，例如 `python3 -m http.server 4173`。
 
@@ -150,7 +153,7 @@ parseCode("X")        → throws InvalidCodeError（不會被默默存起來）
 摘要：
 
 1. Entra ID → App registration → 平台選 **Single-page application**，redirect URI 指到
-   `https://<org>.github.io/TeamCast/`（開發時再加 `http://localhost:4173/`）。**不要建 client secret。**
+   `https://<org>.github.io/TeamCast/`（開發時再加 `http://127.0.0.1:4173/`）。**不要建 client secret。**
 2. Delegated 權限 `User.Read` + `Sites.ReadWrite.All`（或 `Sites.Selected` + 單一 site 授權），**grant admin consent**。
 3. 建立 SharePoint List `TeamCast`，欄位：`Title`（key）、`MemberUPN`、`MemberName`、`Date`、`Code`、`Location`、`LeaveType`、`Note`。
    可用 [`scripts/create-list.mjs`](scripts/create-list.mjs) 或照 [`scripts/create-list.md`](scripts/create-list.md) 手動建立。
@@ -172,6 +175,9 @@ window.TEAMCAST_CONFIG = {
 ```
 
 `config.js` 與 `config.example.js` 都**不得**包含 secret、密碼或 token。`config.local.js` 已被 `.gitignore` 忽略。
+
+M365 名單＝`roster`＋清單中出現過的成員＋**目前登入者**（即使首次登入、沒有任何紀錄也會出現）。
+其他尚未填過任何資料的新成員，請先放進 `roster`，或等他們第一次填寫後自動出現。
 
 驗證方式：登入 → 編輯一格 → 到 SharePoint List 確認出現 `Title = upn|date` 的項目；以 `managers` 名單中的帳號登入可看到統計與假日工具。
 
@@ -201,8 +207,9 @@ window.TEAMCAST_CONFIG = {
 ## 執行測試
 
 ```bash
-npm test        # 96 個單元測試（node --test）
-npm run test:e2e  # 20 個 Playwright smoke tests（需要瀏覽器）
+npm test        # 120 個單元測試（node --test）
+npm run test:serve  # 6 個 serve 專項測試（CI 另外單獨跑，log 可見）
+npm run test:e2e  # 24 個 Playwright smoke tests（需要瀏覽器）
 ```
 
 單元測試涵蓋：
@@ -217,11 +224,12 @@ npm run test:e2e  # 20 個 Playwright smoke tests（需要瀏覽器）
 | `tests/local-adapter.test.js` | localStorage CRUD、upsert key、seed、reset、名單管理、QuotaExceededError 時保留上次成功寫入 |
 | `tests/graph-adapter.test.js` | mock fetch：filter／paging／create vs update／batch／429 retry／錯誤 |
 | `tests/auth-msal.test.js` | MSAL 建構子解析（ESM／default export／UMD global）、登入與 token |
-| `tests/team-actions.test.js` | 全隊假日計畫、寫入成功、失敗回滾、批次部分成功後重新同步 |
+| `tests/team-actions.test.js` | 全隊假日計畫、寫入成功、失敗時只回滾本次 diff、批次部分成功後重新同步 |
+| `tests/serve.test.js` | dev server 路徑穿越（編碼／雙重編碼／反斜線／NUL）、symlink、loopback 綁定與非 loopback 拒絕 |
 
-Playwright smoke（`tests/e2e/smoke.spec.js`、`tests/e2e/msal.spec.js`）：載入示範模式、編輯自己的格子並重新載入、
+Playwright smoke（`tests/e2e/smoke.spec.js`、`tests/e2e/msal.spec.js`、`tests/e2e/security-and-concurrency.spec.js`）：載入示範模式、編輯自己的格子並重新載入、
 B@地點、唯讀權限、主管統計與格子一致、全隊假日、批次填寫、2027 preset（含 2/4、2/10 調整放假）、
-CSV 下載（BOM）、語言切換、列印樣式、手機寬度無頁面溢出、預設 CDN 的 MSAL UMD+SRI 載入與 PCA 建構、SRI 失敗即中止、自訂鏡像缺 SRI／格式錯誤／舊別名皆在連網前拒絕、M365 啟動直達登入畫面、localStorage 配額失敗不留幽靈假日。
+CSV 下載（BOM）、語言切換、列印樣式、手機寬度無頁面溢出、預設 CDN 的 MSAL UMD+SRI 載入與 PCA 建構、SRI 失敗即中止、自訂鏡像缺 SRI／格式錯誤／舊別名皆在連網前拒絕、M365 啟動直達登入畫面、localStorage 配額失敗不留幽靈假日、兩個分頁同格衝突不覆蓋、批次部分失敗保留成功並列出原因、Enter 儲存、切換主管後批次選人解鎖。
 
 首次跑 e2e 需安裝瀏覽器：
 
@@ -344,6 +352,7 @@ deleteEntry(memberUpn, date): Promise<void>
   沒有 client secret（SPA + PKCE 不需要）。
 - 存取權杖由 MSAL 在瀏覽器取得，存在 `sessionStorage`，TeamCast 不儲存、不記錄、不上傳。
 - 示範模式完全離線，無 analytics、無追蹤、無第三方請求。
+- 開發用的 `scripts/serve.mjs` 只綁 `127.0.0.1`、拒絕非 loopback 連線；請求路徑會反覆解碼、拒絕 `..`／NUL／反斜線，並用 `realpath` 確認檔案仍在公開目錄內。
 - 在瀏覽器端「只能編輯自己的列」是 **UX 層**的檢查；真正強制需搭配 SharePoint
   項目權限（詳見 `docs/M365-SETUP.md` 的 Permission model）。
 - 匯出的 CSV 只在瀏覽器產生並下載，不經過伺服器。
