@@ -1,6 +1,7 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import http from 'node:http';
+import net from 'node:net';
 import { mkdtemp, mkdir, symlink, writeFile, rm } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
@@ -38,6 +39,25 @@ async function start(root = PUBLIC_ROOT) {
 
 async function stop(server) {
   await new Promise((resolve) => server.close(resolve));
+}
+
+/** Send the request line verbatim so the client cannot normalize the path. */
+function rawRequest(port, path) {
+  return new Promise((resolve, reject) => {
+    const socket = net.connect(port, '127.0.0.1', () => {
+      socket.write(`GET ${path} HTTP/1.1\r\nHost: 127.0.0.1\r\nConnection: close\r\n\r\n`);
+    });
+    let raw = '';
+    socket.on('data', (chunk) => {
+      raw += chunk.toString('utf8');
+    });
+    socket.on('end', () => {
+      const [head] = raw.split('\r\n\r\n');
+      const status = Number(head.split(' ')[1]);
+      resolve({ status, body: raw });
+    });
+    socket.on('error', reject);
+  });
 }
 
 test('dev server binds to 127.0.0.1 and identifies loopback peers', async (t) => {
@@ -96,8 +116,9 @@ test('encoded traversal attempts never read outside the public root', async (t) 
   ];
 
   for (const path of attempts) {
-    const res = await request(port, path);
-    assert.ok([400, 403, 404].includes(res.status), `${path} returned ${res.status}`);
+    const res = await rawRequest(port, path);
+    const expected = path === '/....//public-private/secret.txt' ? 404 : 403;
+    assert.equal(res.status, expected, `${path} returned ${res.status}`);
     assert.doesNotMatch(res.body, /TOP SECRET/, `${path} leaked the secret`);
     assert.doesNotMatch(res.body, /root:/, `${path} leaked /etc/passwd`);
   }
@@ -131,6 +152,7 @@ test('symlinks pointing outside the root are refused', async (t) => {
   await mkdir(publicDir);
   await writeFile(join(dir, 'outside.txt'), 'OUTSIDE SECRET');
   await symlink(join(dir, 'outside.txt'), join(publicDir, 'link.txt'));
+  await symlink(join(dir, 'outside.txt'), join(publicDir, 'config.js'));
 
   const server = await start(publicDir);
   t.after(async () => {
@@ -142,6 +164,12 @@ test('symlinks pointing outside the root are refused', async (t) => {
   const res = await request(port, '/link.txt');
   assert.equal(res.status, 403);
   assert.doesNotMatch(res.body, /OUTSIDE SECRET/);
+
+  // config.js may only fall back to the empty demo config when it is truly
+  // missing; a rejected symlink must not be masked as a 200.
+  const config = await request(port, '/config.js');
+  assert.equal(config.status, 403);
+  assert.doesNotMatch(config.body, /OUTSIDE SECRET/);
 });
 
 test('unsupported methods are rejected', async (t) => {

@@ -57,18 +57,18 @@ function send(res, status, body, headers = {}) {
  * then reject dangerous bytes/segments and normalize.
  */
 export function decodeRequestPath(rawPath) {
-  if (typeof rawPath !== 'string') throw new HttpError(400, 'Bad request');
+  if (typeof rawPath !== 'string') throw new HttpError(403, 'Forbidden');
   let value = rawPath;
   for (let round = 0; round < 6; round += 1) {
     let next;
     try {
       next = decodeURIComponent(value);
     } catch {
-      throw new HttpError(400, 'Bad request');
+      throw new HttpError(403, 'Forbidden');
     }
     if (next === value) {
       if (value.includes('\0') || value.includes('\\')) {
-        throw new HttpError(400, 'Bad request');
+        throw new HttpError(403, 'Forbidden');
       }
       if (!value.startsWith('/')) value = `/${value}`;
       if (value.split('/').some((segment) => segment === '..')) {
@@ -79,7 +79,7 @@ export function decodeRequestPath(rawPath) {
     value = next;
   }
   // Still changing after six rounds: treat as an evasion attempt.
-  throw new HttpError(400, 'Bad request');
+  throw new HttpError(403, 'Forbidden');
 }
 
 /**
@@ -138,8 +138,10 @@ export async function handleRequest(req, res, root = resolve('.')) {
           'Content-Type': TYPES['.js'],
           'Cache-Control': 'no-store',
         });
-      } catch {
-        // optional file: return an empty config instead of a noisy 404
+      } catch (error) {
+        // Only "not found" may fall back to an empty demo config. Rejected
+        // paths (traversal/symlink escape) must surface 403/404 instead.
+        if (error instanceof HttpError && error.status !== 404) throw error;
         send(res, 200, req.method === 'HEAD' ? undefined : '// no config.js — demo mode\n', {
           'Content-Type': TYPES['.js'],
           'Cache-Control': 'no-store',
@@ -157,13 +159,13 @@ export async function handleRequest(req, res, root = resolve('.')) {
   } catch (error) {
     const status = error instanceof HttpError ? error.status : 404;
     const message =
-      status === 400
-        ? 'Bad request'
-        : status === 403
-          ? 'Forbidden'
-          : status === 405
-            ? 'Method not allowed'
-            : 'Not found';
+      status === 403
+        ? 'Forbidden'
+        : status === 405
+          ? 'Method not allowed'
+          : status === 404
+            ? 'Not found'
+            : 'Internal server error';
     send(res, status, message);
   }
 }
