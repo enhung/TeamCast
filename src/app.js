@@ -253,7 +253,17 @@ async function saveEntry(partial) {
   putLocal(entry);
   renderBoard();
   try {
-    await state.adapter.upsertEntry(entry, { expected: current });
+    const saved = await state.adapter.upsertEntry(entry, { expected: current });
+    let persisted = saved;
+    if (!persisted?.etag) {
+      try {
+        const fresh = await latestEntry(entry.memberUpn, entry.date);
+        if (fresh) persisted = fresh;
+      } catch {
+        /* keep the write result; a later refresh will pick up the etag */
+      }
+    }
+    if (persisted) putLocal(persisted);
     state.saveErrors.delete(entryKey(entry.memberUpn, entry.date));
     renderBoard();
     return true;
@@ -429,7 +439,13 @@ async function bulkFill({
           failureMap.set(key, { key, status: 0, reason: error.message });
         }
       }
-      applyBulkOutcome(targets, previous, savedKeys, failureMap);
+      applyBulkOutcome(
+        targets,
+        previous,
+        savedKeys,
+        failureMap,
+        server.filter((entry) => savedKeys.has(entryKey(entry.memberUpn, entry.date))),
+      );
       return;
     }
   }
@@ -441,10 +457,11 @@ async function bulkFill({
   const failureMap = new Map(
     (outcome?.failures ?? []).map((failure) => [failure.key, failure]),
   );
-  applyBulkOutcome(targets, previous, savedKeys, failureMap);
+  applyBulkOutcome(targets, previous, savedKeys, failureMap, outcome?.saved ?? []);
 }
 
-function applyBulkOutcome(targets, previous, savedKeys, failureMap) {
+function applyBulkOutcome(targets, previous, savedKeys, failureMap, savedEntries = []) {
+  for (const entry of savedEntries) putLocal(entry);
   let failed = 0;
   targets.forEach((target, index) => {
     const key = entryKey(target.memberUpn, target.date);

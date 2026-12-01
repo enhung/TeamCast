@@ -156,6 +156,22 @@ export function revertPlannedChange({ current, before, planned }) {
   return { entries, holidayNames };
 }
 
+function mergeSavedEntries(currentEntries, savedEntries) {
+  const saved = new Map(
+    savedEntries.map((entry) => [entryKey(entry.memberUpn, entry.date), entry]),
+  );
+  const entries = currentEntries.map((entry) => {
+    const fresh = saved.get(entryKey(entry.memberUpn, entry.date));
+    return fresh ? { ...entry, ...fresh } : entry;
+  });
+  for (const [key, fresh] of saved) {
+    if (!entries.some((entry) => entryKey(entry.memberUpn, entry.date) === key)) {
+      entries.push({ ...fresh });
+    }
+  }
+  return entries;
+}
+
 /**
  * Run a planned team change optimistically.
  *
@@ -188,7 +204,9 @@ export async function runTeamChange({
   commit({ entries: planned.entries, holidayNames: planned.holidayNames });
 
   try {
-    if (planned.upserts?.length) await adapter.upsertEntries(planned.upserts);
+    const saved = planned.upserts?.length
+      ? await adapter.upsertEntries(planned.upserts)
+      : [];
     for (const item of planned.deletes ?? []) {
       if (item.expected) {
         await adapter.deleteEntry(item.memberUpn, item.date, { expected: item.expected });
@@ -196,10 +214,23 @@ export async function runTeamChange({
         await adapter.deleteEntry(item.memberUpn, item.date);
       }
     }
+
+    // Keep any etags returned by the backend (Graph advances them on every
+    // write). Without this the next team action in this session would use a
+    // stale expected etag and report a false conflict.
+    const current =
+      typeof getCurrent === 'function'
+        ? getCurrent()
+        : { entries: planned.entries, holidayNames: planned.holidayNames };
+    const next = {
+      entries: mergeSavedEntries(current.entries, Array.isArray(saved) ? saved : []),
+      holidayNames: current.holidayNames ?? planned.holidayNames,
+    };
+    commit(next);
     return {
       ok: true,
-      entries: planned.entries,
-      holidayNames: planned.holidayNames,
+      entries: next.entries,
+      holidayNames: next.holidayNames,
       upserted: planned.upserts?.length ?? 0,
       deleted: planned.deletes?.length ?? 0,
       skipped: planned.skipped ?? 0,

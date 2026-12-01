@@ -167,8 +167,10 @@ test('runTeamChange commits optimistically and persists on success', async () =>
     commit: rec.commit,
   });
   assert.equal(result.ok, true);
-  assert.equal(rec.calls.length, 1);
+  // one optimistic commit, then one after the adapter returns (fresh etags)
+  assert.equal(rec.calls.length, 2);
   assert.equal(rec.calls[0].holidayNames['2026-12-01'], '假日');
+  assert.equal(rec.calls[1].holidayNames['2026-12-01'], '假日');
   assert.equal(adapter.upserts.length, 3);
 });
 

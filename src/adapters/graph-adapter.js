@@ -35,15 +35,34 @@ export class GraphError extends Error {
   }
 }
 
-function retryAfterMs(headers) {
+function headerValue(headers, name) {
   if (!headers) return null;
-  const raw = typeof headers.get === 'function' ? headers.get('Retry-After') : headers['Retry-After'] ?? headers['retry-after'];
+  if (typeof headers.get === 'function') {
+    return headers.get(name) ?? headers.get(name.toLowerCase()) ?? null;
+  }
+  const wanted = name.toLowerCase();
+  const key = Object.keys(headers).find((candidate) => candidate.toLowerCase() === wanted);
+  return key ? headers[key] : null;
+}
+
+function retryAfterMs(headers) {
+  const raw = headerValue(headers, 'Retry-After');
   if (raw === null || raw === undefined) return null;
   const seconds = Number(raw);
   if (Number.isFinite(seconds)) return Math.max(0, seconds * 1000);
   const when = Date.parse(String(raw));
   if (Number.isFinite(when)) return Math.max(0, when - Date.now());
   return null;
+}
+
+function etagOf(value) {
+  if (!value || typeof value !== 'object') return null;
+  return (
+    value['@odata.etag'] ??
+    value.etag ??
+    value.fields?.['@odata.etag'] ??
+    null
+  );
 }
 
 export class GraphAdapter {
@@ -327,18 +346,22 @@ export class GraphAdapter {
     }
 
     const fields = entryToFields(next);
+    let response = null;
     try {
       if (existing) {
         if (!existing.etag) {
           throw new ConflictError('Item has no etag; refusing to overwrite');
         }
-        await this._fetchJson(this._itemPath(existing.id, '/fields'), {
+        response = await this._fetchJson(this._itemPath(existing.id, '/fields'), {
           method: 'PATCH',
           body: fields,
           headers: { 'If-Match': existing.etag },
         });
       } else {
-        await this._fetchJson(this._itemsPath(), { method: 'POST', body: { fields } });
+        response = await this._fetchJson(this._itemsPath(), {
+          method: 'POST',
+          body: { fields },
+        });
       }
     } catch (error) {
       if (error?.status === 412) {
@@ -346,7 +369,16 @@ export class GraphAdapter {
       }
       throw error;
     }
-    return { ...next };
+
+    let etag = etagOf(response);
+    if (!etag) {
+      try {
+        etag = (await this._findItem(next.memberUpn, next.date))?.etag ?? null;
+      } catch {
+        etag = null;
+      }
+    }
+    return { ...next, etag };
   }
 
   async upsertEntries(entries, options = {}) {
@@ -418,6 +450,7 @@ export class GraphAdapter {
       if (!requests.length) continue;
       const responses = await this._batch(requests);
       const byId = new Map(responses.map((response) => [String(response.id), response]));
+      const chunkSaved = [];
       for (const item of planned) {
         const response = byId.get(item.id);
         if (!response) {
@@ -435,9 +468,31 @@ export class GraphAdapter {
               `Batch request failed (${response.status})`,
           });
         } else {
-          saved.push({ ...item.entry });
+          // Start with no etag: if the response/refresh cannot provide the
+          // new one, never keep the pre-write etag (that would cause a false
+          // conflict on the next action in this session).
+          const entry = { ...item.entry, etag: null };
+          const etag = etagOf(response.body) ?? etagOf(response);
+          if (etag) entry.etag = etag;
+          chunkSaved.push(entry);
         }
       }
+
+      // Fields PATCH responses usually omit the item wrapper, so fetch the
+      // affected dates once to pick up the new etags before handing entries
+      // back to the UI.
+      if (chunkSaved.some((entry) => !entry.etag)) {
+        try {
+          const refreshed = await this._existingItems(dates[0], dates[dates.length - 1]);
+          for (const entry of chunkSaved) {
+            const fresh = refreshed.get(entryKey(entry.memberUpn, entry.date));
+            if (fresh?.etag) entry.etag = fresh.etag;
+          }
+        } catch {
+          /* leave etag missing; the caller can re-read the dates */
+        }
+      }
+      saved.push(...chunkSaved);
     }
 
     if (failures.length && !detailed) {
@@ -475,7 +530,7 @@ export class GraphAdapter {
         }
         if (response.status === 429) {
           retry.push(request);
-          const raw = Number(response.headers?.['Retry-After'] ?? 0);
+          const raw = Number(headerValue(response.headers, 'Retry-After') ?? 0);
           wait = Math.max(wait ?? 0, Number.isFinite(raw) ? raw * 1000 : 0);
           continue;
         }

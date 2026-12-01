@@ -207,7 +207,7 @@ M365 名單＝`roster`＋清單中出現過的成員＋**目前登入者**（即
 ## 執行測試
 
 ```bash
-npm test        # 115 個單元測試（node --test）
+npm test        # 120 個單元測試（node --test）
 npm run test:serve  # 6 個 serve 專項測試（CI 另外單獨跑，log 可見）
 npm run test:e2e  # 24 個 Playwright smoke tests（需要瀏覽器）
 ```
