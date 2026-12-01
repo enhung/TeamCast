@@ -8,7 +8,7 @@
 
 import { normalizeEntry, entryKey, sameEntry } from '../entries.js';
 import { addDays, startOfWeek, toISODate } from '../dates.js';
-import { ConflictError } from './errors.js';
+import { ConflictError, BatchWriteError } from './errors.js';
 
 export const STORAGE_KEY = 'teamcast.demo.v1';
 
@@ -197,10 +197,24 @@ export class LocalStorageAdapter {
     return { ...next };
   }
 
-  async upsertEntries(entries) {
+  async upsertEntries(entries, options = {}) {
     const saved = [];
-    for (const entry of entries) saved.push(await this.upsertEntry(entry));
-    return saved;
+    const failures = [];
+    for (const entry of entries) {
+      try {
+        saved.push(await this.upsertEntry(entry));
+      } catch (error) {
+        failures.push({
+          key: entryKey(entry.memberUpn, entry.date),
+          status: error?.name === 'ConflictError' ? 409 : 507,
+          reason: error.message,
+        });
+      }
+    }
+    if (failures.length && !options.detailed) {
+      throw new BatchWriteError(`${failures.length} entries failed`, { saved, failures });
+    }
+    return options.detailed ? { saved, failures } : saved;
   }
 
   async deleteEntry(memberUpn, date, options = {}) {

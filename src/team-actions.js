@@ -67,7 +67,11 @@ export function planRemoveTeamHoliday({ entries, holidayNames, members, date }) 
         entry.code === 'N' &&
         upns.has(entry.memberUpn.toLowerCase()),
     )
-    .map((entry) => ({ memberUpn: entry.memberUpn, date: entry.date }));
+    .map((entry) => ({
+      memberUpn: entry.memberUpn,
+      date: entry.date,
+      expected: { ...entry },
+    }));
   const result = removeTeamHoliday(entries, { date, members });
   const nextNames = { ...holidayNames };
   delete nextNames[date];
@@ -186,7 +190,11 @@ export async function runTeamChange({
   try {
     if (planned.upserts?.length) await adapter.upsertEntries(planned.upserts);
     for (const item of planned.deletes ?? []) {
-      await adapter.deleteEntry(item.memberUpn, item.date);
+      if (item.expected) {
+        await adapter.deleteEntry(item.memberUpn, item.date, { expected: item.expected });
+      } else {
+        await adapter.deleteEntry(item.memberUpn, item.date);
+      }
     }
     return {
       ok: true,

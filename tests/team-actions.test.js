@@ -310,6 +310,31 @@ test('rollback only touches planned keys and keeps concurrent successful edits',
   assert.equal(screen.holidayNames['2026-12-02'], undefined);
 });
 
+test('team holiday removal passes the original etag to deleteEntry', async () => {
+  const holiday = {
+    ...entry('a@x.com', '2026-12-02', 'N'),
+    etag: 'W/"1"',
+  };
+  let seen;
+  const adapter = {
+    async upsertEntries() {},
+    async deleteEntry(memberUpn, date, options) {
+      seen = { memberUpn, date, options };
+    },
+  };
+  const result = await runTeamChange({
+    adapter,
+    entries: [holiday],
+    holidayNames: { '2026-12-02': '假日' },
+    plan: (state) =>
+      planRemoveTeamHoliday({ ...state, members, date: '2026-12-02' }),
+    commit: () => {},
+  });
+  assert.equal(result.ok, true);
+  assert.equal(seen.memberUpn, 'a@x.com');
+  assert.equal(seen.options.expected.etag, 'W/"1"');
+});
+
 test('runTeamChange keeps the old state when the plan itself throws', async () => {
   const rec = recorder();
   const before = { entries: [], holidayNames: {} };

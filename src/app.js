@@ -16,7 +16,7 @@ import {
   todayISO,
 } from './dates.js';
 import { entryKey, sameEntry } from './entries.js';
-import { ConflictError } from './adapters/errors.js';
+import { ConflictError, BatchWriteError } from './adapters/errors.js';
 import {
   indexPresetNames,
   parsePreset,
@@ -397,48 +397,75 @@ async function bulkFill({
     return;
   }
   state.saveErrors = new Map();
+  const previous = targets.map((entry) => entrySnapshot(entry.memberUpn, entry.date));
   targets.forEach(putLocal);
   renderBoard();
+
+  let outcome;
   try {
-    await state.adapter.upsertEntries(targets);
-    toast(t('bulk.applied', { n: targets.length }));
+    outcome = await state.adapter.upsertEntries(targets, { detailed: true });
   } catch (error) {
-    let server = [];
-    try {
-      server = await state.adapter.listEntries(dates[0], dates.at(-1));
-    } catch {
-      /* no way to inspect: treat every target as failed */
-    }
-    const serverMap = new Map(
-      server.map((entry) => [entryKey(entry.memberUpn, entry.date), entry]),
-    );
-    let failed = 0;
-    targets.forEach((target, index) => {
-      const key = entryKey(target.memberUpn, target.date);
-      const stored = serverMap.get(key);
-      if (stored && sameEntry(stored, target)) {
-        state.saveErrors.delete(key);
-        return;
-      }
-      failed += 1;
-      if (stored) putLocal(stored);
-      else removeLocal(target.memberUpn, target.date);
-      state.saveErrors.set(key, {
-        memberUpn: target.memberUpn,
-        memberName: target.memberName || nameOf(target.memberUpn),
-        date: target.date,
-        message: error.message,
-      });
-    });
-    renderBoard();
-    if (failed) {
-      toast(
-        t('saveErrors.summary', { ok: targets.length - failed, failed }),
-        'error',
-      );
+    if (error instanceof BatchWriteError || error?.name === 'BatchWriteError') {
+      outcome = { saved: error.saved ?? [], failures: error.failures ?? [] };
     } else {
-      toast(t('bulk.applied', { n: targets.length }));
+      // The adapter may have failed before reporting per-entry results; read
+      // back what actually persisted and build a failure list from that.
+      let server = [];
+      try {
+        server = await state.adapter.listEntries(dates[0], dates.at(-1));
+      } catch {
+        /* treat every target as failed below */
+      }
+      const serverMap = new Map(
+        server.map((entry) => [entryKey(entry.memberUpn, entry.date), entry]),
+      );
+      const savedKeys = new Set();
+      const failureMap = new Map();
+      for (const target of targets) {
+        const key = entryKey(target.memberUpn, target.date);
+        if (sameEntry(serverMap.get(key) ?? null, target)) {
+          savedKeys.add(key);
+        } else {
+          failureMap.set(key, { key, status: 0, reason: error.message });
+        }
+      }
+      applyBulkOutcome(targets, previous, savedKeys, failureMap);
+      return;
     }
+  }
+
+  if (Array.isArray(outcome)) outcome = { saved: outcome, failures: [] };
+  const savedKeys = new Set(
+    (outcome?.saved ?? []).map((entry) => entryKey(entry.memberUpn, entry.date)),
+  );
+  const failureMap = new Map(
+    (outcome?.failures ?? []).map((failure) => [failure.key, failure]),
+  );
+  applyBulkOutcome(targets, previous, savedKeys, failureMap);
+}
+
+function applyBulkOutcome(targets, previous, savedKeys, failureMap) {
+  let failed = 0;
+  targets.forEach((target, index) => {
+    const key = entryKey(target.memberUpn, target.date);
+    if (savedKeys.has(key) && !failureMap.has(key)) return;
+    failed += 1;
+    if (previous[index]) putLocal(previous[index]);
+    else removeLocal(target.memberUpn, target.date);
+    const failure = failureMap.get(key) ?? { status: 0, reason: 'Not saved' };
+    state.saveErrors.set(key, {
+      memberUpn: target.memberUpn,
+      memberName: target.memberName || nameOf(target.memberUpn),
+      date: target.date,
+      status: failure.status ?? 0,
+      message: failure.reason || 'Unknown error',
+    });
+  });
+  renderBoard();
+  if (failed) {
+    toast(t('saveErrors.summary', { ok: targets.length - failed, failed }), 'error');
+  } else {
+    toast(t('bulk.applied', { n: targets.length }));
   }
 }
 
@@ -831,7 +858,7 @@ function renderSaveErrors() {
     item.textContent = t('saveErrors.item', {
       name: error.memberName || error.memberUpn,
       date: error.date,
-      message: error.message,
+      message: error.status ? `[${error.status}] ${error.message}` : error.message,
     });
     list.append(item);
   }

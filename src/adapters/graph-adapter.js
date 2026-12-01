@@ -10,7 +10,7 @@
  */
 
 import { normalizeEntry, entryKey, sortEntries } from '../entries.js';
-import { ConflictError } from './errors.js';
+import { ConflictError, BatchWriteError } from './errors.js';
 
 export const GRAPH_BASE = 'https://graph.microsoft.com/v1.0';
 export const SELECT_FIELDS = [
@@ -279,7 +279,7 @@ export class GraphAdapter {
     return (await this._findItem(memberUpn, date))?.id ?? null;
   }
 
-  /** Existing item ids in a date range, keyed by `upn|date`. */
+  /** Existing items in a date range, keyed by `upn|date`. */
   async _existingItems(fromDate, toDate) {
     const filter = `fields/Date ge '${fromDate}' and fields/Date le '${toDate}'`;
     const items = await this._paged(
@@ -297,7 +297,12 @@ export class GraphAdapter {
         (fields.MemberUPN && fields.Date
           ? entryKey(fields.MemberUPN, String(fields.Date).slice(0, 10))
           : '');
-      if (key) map.set(key, item.id);
+      if (key) {
+        map.set(key, {
+          id: item.id,
+          etag: item['@odata.etag'] ?? item.etag ?? null,
+        });
+      }
     }
     return map;
   }
@@ -324,11 +329,13 @@ export class GraphAdapter {
     const fields = entryToFields(next);
     try {
       if (existing) {
-        const headers = existing.etag ? { 'If-Match': existing.etag } : {};
+        if (!existing.etag) {
+          throw new ConflictError('Item has no etag; refusing to overwrite');
+        }
         await this._fetchJson(this._itemPath(existing.id, '/fields'), {
           method: 'PATCH',
           body: fields,
-          headers,
+          headers: { 'If-Match': existing.etag },
         });
       } else {
         await this._fetchJson(this._itemsPath(), { method: 'POST', body: { fields } });
@@ -342,42 +349,107 @@ export class GraphAdapter {
     return { ...next };
   }
 
-  async upsertEntries(entries) {
+  async upsertEntries(entries, options = {}) {
     this._ensureReady();
-    const normalized = entries.map(normalizeEntry);
+    const normalized = entries.map((entry) => {
+      const next = normalizeEntry(entry);
+      if (entry?.etag) next.etag = entry.etag;
+      return next;
+    });
     const saved = [];
+    const failures = [];
+    const detailed = Boolean(options.detailed);
+
     for (let i = 0; i < normalized.length; i += this.batchSize) {
       const chunk = normalized.slice(i, i + this.batchSize);
       const dates = chunk.map((e) => e.date).sort();
       const existing = await this._existingItems(dates[0], dates[dates.length - 1]);
 
-      const requests = chunk.map((entry, index) => {
-        const id = existing.get(entryKey(entry.memberUpn, entry.date));
+      const requests = [];
+      const planned = [];
+      chunk.forEach((entry, index) => {
+        const key = entryKey(entry.memberUpn, entry.date);
+        const found = existing.get(key);
+        const expectedEtag = entry.etag ?? null;
+
+        // A planned entry that carried an etag must still match the item on
+        // the server; otherwise this is a stale write.
+        if (found && expectedEtag && found.etag && expectedEtag !== found.etag) {
+          failures.push({
+            key,
+            status: 412,
+            reason: 'This cell was changed in another session',
+          });
+          return;
+        }
+
+        const requestId = String(index + 1);
         const fields = entryToFields(entry);
-        return id
-          ? {
-              id: String(index + 1),
-              method: 'PATCH',
-              url: `/sites/${this.siteId}/lists/${this.listId}/items/${id}/fields`,
-              headers: { 'Content-Type': 'application/json' },
-              body: fields,
-            }
-          : {
-              id: String(index + 1),
-              method: 'POST',
-              url: `/sites/${this.siteId}/lists/${this.listId}/items`,
-              headers: { 'Content-Type': 'application/json' },
-              body: { fields },
-            };
+        if (found && !found.etag) {
+          failures.push({
+            key,
+            status: 412,
+            reason: 'Item has no etag; refusing to overwrite',
+          });
+          return;
+        }
+        const headers = { 'Content-Type': 'application/json' };
+        if (found?.etag) headers['If-Match'] = found.etag;
+        requests.push(
+          found
+            ? {
+                id: requestId,
+                method: 'PATCH',
+                url: `/sites/${this.siteId}/lists/${this.listId}/items/${found.id}/fields`,
+                headers,
+                body: fields,
+              }
+            : {
+                id: requestId,
+                method: 'POST',
+                url: `/sites/${this.siteId}/lists/${this.listId}/items`,
+                headers,
+                body: { fields },
+              },
+        );
+        planned.push({ id: requestId, key, entry });
       });
 
-      await this._batch(requests);
-      saved.push(...chunk.map((entry) => ({ ...entry })));
+      if (!requests.length) continue;
+      const responses = await this._batch(requests);
+      const byId = new Map(responses.map((response) => [String(response.id), response]));
+      for (const item of planned) {
+        const response = byId.get(item.id);
+        if (!response) {
+          failures.push({
+            key: item.key,
+            status: 0,
+            reason: 'Missing batch response',
+          });
+        } else if (response.status >= 400) {
+          failures.push({
+            key: item.key,
+            status: response.status,
+            reason:
+              response.body?.error?.message ??
+              `Batch request failed (${response.status})`,
+          });
+        } else {
+          saved.push({ ...item.entry });
+        }
+      }
     }
-    return saved;
+
+    if (failures.length && !detailed) {
+      throw new BatchWriteError(`${failures.length} entries failed`, { saved, failures });
+    }
+    return detailed ? { saved, failures } : saved;
   }
 
-  /** POST /$batch with per-response error handling and 429 retry. */
+  /**
+   * POST /$batch. Returns every response (including 4xx) so the caller can
+   * report per-entry failures; only 429 is retried.
+   */
   async _batch(requests) {
     let pending = requests;
     let attempt = 0;
@@ -388,31 +460,42 @@ export class GraphAdapter {
         body: { requests: pending },
       });
       const responses = data?.responses ?? [];
-      const byId = new Map(responses.map((r) => [String(r.id), r]));
+      const byId = new Map(responses.map((response) => [String(response.id), response]));
       const retry = [];
       let wait = null;
       for (const request of pending) {
         const response = byId.get(String(request.id));
-        if (!response) throw new GraphError(0, `Missing batch response for ${request.id}`);
+        if (!response) {
+          done.push({
+            id: request.id,
+            status: 0,
+            body: { error: { message: 'Missing batch response' } },
+          });
+          continue;
+        }
         if (response.status === 429) {
           retry.push(request);
           const raw = Number(response.headers?.['Retry-After'] ?? 0);
           wait = Math.max(wait ?? 0, Number.isFinite(raw) ? raw * 1000 : 0);
           continue;
         }
-        if (response.status >= 400) {
-          throw new GraphError(
-            response.status,
-            response.body?.error?.message ?? `Batch request failed (${response.status})`,
-            response.body,
-          );
-        }
         done.push(response);
       }
+
       pending = retry;
       if (pending.length) {
         attempt += 1;
-        if (attempt > this.maxRetries) throw new GraphError(429, 'Graph batch throttled');
+        if (attempt > this.maxRetries) {
+          for (const request of pending) {
+            done.push({
+              id: request.id,
+              status: 429,
+              body: { error: { message: 'Graph batch throttled' } },
+            });
+          }
+          pending = [];
+          break;
+        }
         await this.sleep(wait ?? Math.min(1000 * 2 ** attempt, 30000));
       }
     }
@@ -438,10 +521,13 @@ export class GraphAdapter {
     }
 
     if (!existing) return;
+    if (!existing.etag) {
+      throw new ConflictError('Item has no etag; refusing to delete');
+    }
     try {
       await this._fetchJson(this._itemPath(existing.id), {
         method: 'DELETE',
-        headers: existing.etag ? { 'If-Match': existing.etag } : {},
+        headers: { 'If-Match': existing.etag },
       });
     } catch (error) {
       if (error?.status === 412) {

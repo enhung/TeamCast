@@ -7,3 +7,14 @@ export class ConflictError extends Error {
     this.code = 'CONFLICT';
   }
 }
+
+/** A bulk write that finished with per-entry failures. */
+export class BatchWriteError extends Error {
+  constructor(message, { saved = [], failures = [] } = {}) {
+    super(message);
+    this.name = 'BatchWriteError';
+    this.code = 'BATCH_FAILED';
+    this.saved = saved;
+    this.failures = failures;
+  }
+}

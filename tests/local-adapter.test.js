@@ -8,7 +8,7 @@ import {
   memoryStorage,
 } from '../src/adapters/local-adapter.js';
 import { planTeamHoliday, runTeamChange } from '../src/team-actions.js';
-import { ConflictError } from '../src/adapters/errors.js';
+import { ConflictError, BatchWriteError } from '../src/adapters/errors.js';
 
 const TODAY = new Date(2026, 10, 30); // Monday 2026-11-30
 
@@ -265,7 +265,13 @@ test('a failed batch leaves only the entries that were written', async () => {
           code: 'O',
         })),
       ),
-    { name: 'QuotaExceededError' },
+    (error) => {
+      assert.ok(error instanceof BatchWriteError);
+      assert.equal(error.saved.length, 1);
+      assert.equal(error.failures.length, 2);
+      assert.equal(error.failures[0].reason, 'QuotaExceededError');
+      return true;
+    },
   );
 
   const rows = await adapter.listEntries('2027-03-01', '2027-03-03');
